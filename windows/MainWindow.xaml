@@ -1,0 +1,89 @@
+<Window x:Class="KurdBrowser.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="KURD Browser"
+        Width="1280"
+        Height="820"
+        MinWidth="820"
+        MinHeight="540"
+        Background="#12192B"
+        Foreground="#F8FAFC"
+        WindowStartupLocation="CenterScreen">
+    <Window.InputBindings>
+        <KeyBinding Key="T" Modifiers="Control" Command="{Binding NewTabCommand}" />
+        <KeyBinding Key="N" Modifiers="Control+Shift" Command="{Binding NewPrivateTabCommand}" />
+        <KeyBinding Key="W" Modifiers="Control" Command="{Binding CloseActiveTabCommand}" />
+        <KeyBinding Key="L" Modifiers="Control" Command="{Binding FocusAddressCommand}" />
+        <KeyBinding Key="R" Modifiers="Control" Command="{Binding ReloadCommand}" />
+    </Window.InputBindings>
+
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="44"/>
+            <RowDefinition Height="48"/>
+            <RowDefinition Height="34"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Desktop Top Tab Strip -->
+        <DockPanel Grid.Row="0" Background="#0B101B" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,4,8,4">
+                <Button x:Name="BtnNewTab" Content="+ Tab" Padding="10,4" Margin="2,0" Click="OnNewNormalTabClick" Background="#1A2236" Foreground="#F8FAFC" BorderThickness="0"/>
+                <Button x:Name="BtnNewPrivate" Content="+ Private" Padding="10,4" Margin="2,0" Click="OnNewPrivateTabClick" Background="#2B2142" Foreground="#E9D5FF" BorderThickness="0"/>
+                <Button x:Name="BtnLangToggle" Content="EN / کوردی" Padding="10,4" Margin="2,0" Click="OnToggleLanguageClick" Background="#1A2236" Foreground="#F5B731" BorderThickness="0"/>
+            </StackPanel>
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="TabStripPanel" Orientation="Horizontal" Margin="8,4"/>
+            </ScrollViewer>
+        </DockPanel>
+
+        <!-- Navigation + Address Bar -->
+        <DockPanel Grid.Row="1" Background="#12192B" LastChildFill="True" Margin="8,4">
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="BtnBack" Content="◀" Width="36" Height="34" Margin="2,0" Click="OnBackClick" Background="#1A2236" Foreground="#F8FAFC" BorderThickness="0"/>
+                <Button x:Name="BtnForward" Content="▶" Width="36" Height="34" Margin="2,0" Click="OnForwardClick" Background="#1A2236" Foreground="#F8FAFC" BorderThickness="0"/>
+                <Button x:Name="BtnReload" Content="↻" Width="36" Height="34" Margin="2,0" Click="OnReloadClick" Background="#1A2236" Foreground="#F8FAFC" BorderThickness="0"/>
+                <Button x:Name="BtnHome" Content="⌂" Width="36" Height="34" Margin="2,0" Click="OnHomeClick" Background="#1A2236" Foreground="#0FA968" BorderThickness="0"/>
+            </StackPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="BtnBookmark" Content="★" Width="36" Height="34" Margin="2,0" Click="OnAddBookmarkClick" Background="#1A2236" Foreground="#F5B731" BorderThickness="0"/>
+                <Button x:Name="BtnDownloads" Content="Downloads" Padding="10,4" Height="34" Margin="2,0" Click="OnShowDownloadsClick" Background="#1A2236" Foreground="#F8FAFC" BorderThickness="0"/>
+                <Button x:Name="BtnHistory" Content="History" Padding="10,4" Height="34" Margin="2,0" Click="OnShowHistoryClick" Background="#1A2236" Foreground="#F8FAFC" BorderThickness="0"/>
+                <Button x:Name="BtnTheme" Content="Theme" Padding="10,4" Height="34" Margin="2,0" Click="OnCycleThemeClick" Background="#1A2236" Foreground="#F8FAFC" BorderThickness="0"/>
+            </StackPanel>
+            <TextBox x:Name="AddressBox"
+                     Margin="8,2"
+                     Padding="12,6"
+                     VerticalContentAlignment="Center"
+                     Background="#1A2236"
+                     Foreground="#F8FAFC"
+                     CaretBrush="#0FA968"
+                     BorderBrush="#334155"
+                     KeyDown="OnAddressBoxKeyDown"/>
+        </DockPanel>
+
+        <!-- Bookmark Toolbar -->
+        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Background="#161E31">
+            <StackPanel x:Name="BookmarkBarPanel" Orientation="Horizontal" Margin="8,4"/>
+        </ScrollViewer>
+
+        <!-- WebView2 Host + Side Drawer -->
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Grid x:Name="WebViewHostGrid" Grid.Column="0"/>
+            <Border x:Name="SidePanel" Grid.Column="1" Width="320" Visibility="Collapsed" Background="#1A2236" BorderBrush="#334155" BorderThickness="1,0,0,0" Padding="12">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="✕" Width="28" Click="OnCloseSidePanelClick" Background="Transparent" Foreground="#F8FAFC" BorderThickness="0"/>
+                        <TextBlock x:Name="SidePanelTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ListBox x:Name="SidePanelList" Background="Transparent" Foreground="#F8FAFC" BorderThickness="0" MouseDoubleClick="OnSidePanelItemDoubleClick"/>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,173 @@
+package com.example
+
+import com.example.adblock.AdBlockerEngine
+import com.example.ai.KurdMiniAiService
+import com.example.localization.AppLanguage
+import com.example.localization.stringsFor
+import com.example.search.KurdSearchService
+import com.example.search.SearchEngine
+import com.example.search.UrlResolver
+import com.example.storage.SavedTabEntity
+import com.example.tabs.ClosedTabRecord
+import com.example.tabs.TabManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KurdBrowserUnitTest {
+    @Test
+    fun `tab manager separates normal and private sessions and restores closed normal tabs`() {
+        val tm = TabManager(maxActiveWebViews = 3)
+        val t1 = tm.newTab(url = "https://duckduckgo.com", isPrivate = false, switchToTab = true)
+        assertEquals(2, tm.state.value.normalTabCount)
+        assertEquals(0, tm.state.value.privateTabCount)
+
+        val p1 = tm.newTab(url = "https://wikipedia.org", isPrivate = true, switchToTab = true)
+        assertTrue(tm.state.value.activeSessionIsPrivate)
+        assertEquals(1, tm.state.value.privateTabCount)
+
+        val (privateEnded, _) = tm.closeTab(p1.id)
+        assertTrue(privateEnded)
+        assertFalse(tm.state.value.activeSessionIsPrivate)
+        assertEquals(0, tm.state.value.privateTabCount)
+
+        tm.closeTab(t1.id)
+        val restored = tm.restoreLastClosedTab()
+        assertNotNull(restored)
+        assertEquals("https://duckduckgo.com", restored?.url)
+    }
+
+    @Test
+    fun `sorani kurdish localization is rtl and non empty`() {
+        assertTrue(AppLanguage.SORANI_KURDISH.isRtl)
+        assertFalse(AppLanguage.ENGLISH.isRtl)
+        val ckb = stringsFor(AppLanguage.SORANI_KURDISH)
+        assertEquals("وێبگەڕی کورد", ckb.appName)
+    }
+
+    @Test
+    fun `ad blocker blocks known third party ad hosts without blocking primary page`() {
+        assertTrue(
+            AdBlockerEngine.shouldBlock(
+                "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                "example.com"
+            )
+        )
+        assertFalse(
+            AdBlockerEngine.shouldBlock(
+                "https://example.com/article.html",
+                "example.com"
+            )
+        )
+    }
+
+    @Test
+    fun `kurd search powered by duckduckgo is default and resolves queries cleanly`() {
+        assertEquals(SearchEngine.KURD_SEARCH, SearchEngine.fromId(null))
+        val url = UrlResolver.resolveInput("erbil citadel", SearchEngine.KURD_SEARCH)
+        assertTrue(UrlResolver.isKurdSearchUrl(url))
+        assertEquals("erbil citadel", UrlResolver.extractKurdSearchQuery(url))
+        assertTrue(SearchEngine.DUCKDUCKGO.buildSearchUrl("erbil").startsWith("https://duckduckgo.com/?q="))
+    }
+
+    @Test
+    fun `kurd search parses duckduckgo html results and unwraps redirect urls`() {
+        val sampleHtml = """
+            <div class="result">
+              <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FErbil&amp;rut=123">Erbil &amp; Citadel</a>
+              <a class="result__snippet" href="#">Ancient inhabited <b>citadel</b> in Kurdistan Region.</a>
+            </div>
+        """.trimIndent()
+        val results = KurdSearchService.parseHtmlResults(sampleHtml)
+        assertEquals(1, results.size)
+        assertEquals("Erbil & Citadel", results.first().title)
+        assertEquals("https://en.wikipedia.org/wiki/Erbil", results.first().url)
+        assertEquals("Ancient inhabited citadel in Kurdistan Region.", results.first().snippet)
+    }
+
+    @Test
+    fun `kurd search extracts vqd token and parses football rss feed`() {
+        val vqdHtml = """<script>var a = {vqd:"4-12345678901234567890-9876543210"};</script>"""
+        assertEquals("4-12345678901234567890-9876543210", KurdSearchService.extractVqdToken(vqdHtml))
+
+        val rss = """
+            <rss><channel>
+              <item>
+                <title><![CDATA[Champions League Quarter-Finals Set]]></title>
+                <link>https://www.bbc.co.uk/sport/football/articles/123</link>
+                <description><![CDATA[Top clubs prepare for knockouts.]]></description>
+                <pubDate>Mon, 15 Dec 2026 12:00:00 GMT</pubDate>
+              </item>
+            </channel></rss>
+        """.trimIndent()
+        val parsed = KurdSearchService.parseRssNewsXml(rss, "BBC Sport")
+        assertEquals(1, parsed.size)
+        assertEquals("Champions League Quarter-Finals Set", parsed.first().title)
+        assertEquals("BBC Sport", parsed.first().source)
+        assertEquals("https://www.bbc.co.uk/sport/football/articles/123", parsed.first().url)
+    }
+
+    @Test
+    fun `restoreNormalTabs remembers open tabs, closed tabs, kurd search urls, and external intents`() {
+        val tm = TabManager(maxActiveWebViews = 4)
+        // Simulate a cold-start ACTION_VIEW intent arriving before DataStore/Room restore completes
+        val externalTab = tm.newTab(url = "https://example.com/news", isPrivate = false, switchToTab = true)
+
+        val savedTabs = listOf(
+            SavedTabEntity(
+                id = "tab-1",
+                title = "KURD Search: erbil",
+                url = "kurd://search?q=erbil",
+                groupId = "research",
+                groupName = "Research",
+                orderIndex = 0,
+                isActive = true,
+                desktopMode = true,
+                lastAccessedAt = 1000L
+            ),
+            SavedTabEntity(
+                id = "tab-2",
+                title = "Wikipedia",
+                url = "https://en.wikipedia.org",
+                orderIndex = 1,
+                isActive = false,
+                desktopMode = false,
+                lastAccessedAt = 900L
+            )
+        )
+        val savedClosed = listOf(
+            ClosedTabRecord(
+                title = "DuckDuckGo",
+                url = "https://duckduckgo.com",
+                groupId = null,
+                groupName = null,
+                desktopMode = false
+            )
+        )
+
+        tm.restoreNormalTabs(savedTabs, savedClosed)
+        val state = tm.state.value
+        assertEquals(3, state.normalTabCount)
+        assertEquals(externalTab.id, state.activeTabId)
+        assertEquals("kurd://search?q=erbil", state.normalTabs.first().lastSearchUrl)
+        assertTrue(state.normalTabs.first().desktopMode)
+        assertEquals("Research", state.normalTabs.first().groupName)
+        assertEquals(1, state.closedTabs.size)
+        assertEquals("https://duckduckgo.com", state.closedTabs.first().url)
+    }
+
+    @Test
+    fun `kurd mini ai extracts remember notes cleanly without capturing plain queries`() {
+        assertEquals(
+            "my favorite team is Barcelona",
+            KurdMiniAiService.extractRememberNote("remember that my favorite team is Barcelona")
+        )
+        assertEquals(
+            "math formula area of circle",
+            KurdMiniAiService.extractRememberNote("Remember: math formula area of circle")
+        )
+        assertEquals(null, KurdMiniAiService.extractRememberNote("2+2"))
+    }
+}

@@ -1,0 +1,415 @@
+package com.example.engine
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.MutableContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebViewDatabase
+import com.example.adblock.AdBlockerEngine
+import com.example.search.UrlResolver
+import com.example.storage.SitePermissionType
+import java.util.concurrent.ConcurrentHashMap
+
+data class LinkContextAction(
+    val url: String,
+    val isImage: Boolean
+)
+
+class WebViewRegistry(
+    private val appContext: Context,
+    private val isAdBlockEnabled: () -> Boolean,
+    private val onPageStarted: (tabId: String, url: String) -> Unit,
+    private val onPageFinished: (tabId: String, url: String, title: String, canBack: Boolean, canForward: Boolean) -> Unit,
+    private val onProgressChanged: (tabId: String, progress: Int) -> Unit,
+    private val onTitleReceived: (tabId: String, title: String) -> Unit,
+    private val onIconReceived: (tabId: String, icon: Bitmap?) -> Unit,
+    private val onBlockedAd: (tabId: String) -> Unit,
+    private val onDownloadRequested: (url: String, userAgent: String, contentDisposition: String?, mimeType: String?, contentLength: Long) -> Unit,
+    private val onExternalAppRequested: (Intent, String) -> Unit,
+    private val onFileChooserRequested: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Unit,
+    private val onSitePermissionRequested: (origin: String, types: List<SitePermissionType>, onDecision: (Boolean) -> Unit) -> Unit,
+    private val onLongPressLink: (LinkContextAction) -> Unit,
+    private val onRenderProcessGone: (tabId: String) -> Unit,
+    private val onShowCustomView: (view: View, callback: WebChromeClient.CustomViewCallback) -> Unit,
+    private val onHideCustomView: () -> Unit
+) {
+    private val webViews = ConcurrentHashMap<String, WebView>()
+    private val tabHosts = ConcurrentHashMap<String, String>()
+    private val mobileUserAgent: String by lazy {
+        runCatching { WebSettings.getDefaultUserAgent(appContext) }
+            .getOrDefault("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+    }
+    private val desktopUserAgent: String =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    fun attachHostContext(tabId: String, hostContext: Context) {
+        val wv = webViews[tabId] ?: return
+        (wv.context as? MutableContextWrapper)?.baseContext = hostContext
+        wv.onResume()
+    }
+
+    fun detachHostContext(tabId: String) {
+        val wv = webViews[tabId] ?: return
+        wv.onPause()
+        (wv.context as? MutableContextWrapper)?.baseContext = appContext
+    }
+
+    fun pauseTab(tabId: String) {
+        webViews[tabId]?.onPause()
+    }
+
+    fun resumeTab(tabId: String) {
+        webViews[tabId]?.onResume()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun getOrCreateWebView(
+        tabId: String,
+        isPrivate: Boolean,
+        desktopMode: Boolean,
+        hostContext: Context = appContext
+    ): WebView {
+        webViews[tabId]?.let { existing ->
+            (existing.context as? MutableContextWrapper)?.baseContext = hostContext
+            applyDesktopMode(existing, desktopMode)
+            return existing
+        }
+
+        val contextWrapper = MutableContextWrapper(hostContext)
+        val webView = WebView(contextWrapper).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = !isPrivate
+                databaseEnabled = !isPrivate
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                builtInZoomControls = true
+                displayZoomControls = false
+                setSupportZoom(true)
+                allowFileAccess = false
+                allowContentAccess = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                mediaPlaybackRequiresUserGesture = true
+                @Suppress("DEPRECATION")
+                saveFormData = !isPrivate
+                userAgentString = if (desktopMode) desktopUserAgent else mobileUserAgent
+            }
+
+            runCatching {
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, !isPrivate)
+            }
+
+            setOnLongClickListener { view ->
+                val hit = (view as? WebView)?.hitTestResult ?: return@setOnLongClickListener false
+                val extra = hit.extra ?: return@setOnLongClickListener false
+                when (hit.type) {
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                        onLongPressLink(LinkContextAction(extra, hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE))
+                        true
+                    }
+                    WebView.HitTestResult.IMAGE_TYPE -> {
+                        onLongPressLink(LinkContextAction(extra, isImage = true))
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+                if (!url.isNullOrBlank()) {
+                    onDownloadRequested(url, userAgent.orEmpty(), contentDisposition, mimeType, contentLength)
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return false
+                    val scheme = uri.scheme?.lowercase() ?: return false
+                    // Keep all normal HTTP/HTTPS web navigation inside KURD Browser.
+                    if (scheme == "http" || scheme == "https") {
+                        return false
+                    }
+                    // Safely handle external app schemes with user confirmation.
+                    return try {
+                        val intent = if (scheme == "intent") {
+                            Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                        } else {
+                            Intent(Intent.ACTION_VIEW, uri)
+                        }
+                        onExternalAppRequested(intent, uri.toString())
+                        true
+                    } catch (_: Exception) {
+                        true
+                    }
+                }
+
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    if (!isAdBlockEnabled()) return null
+                    val reqUrl = request?.url?.toString()
+                    // Read tracked host safely from ConcurrentHashMap (shouldInterceptRequest runs on Chromium IO thread)
+                    val pageHost = tabHosts[tabId]
+                    if (AdBlockerEngine.shouldBlock(reqUrl, pageHost)) {
+                        onBlockedAd(tabId)
+                        return AdBlockerEngine.emptyBlockedResponse()
+                    }
+                    return null
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    runCatching { Uri.parse(url.orEmpty()).host }
+                        .getOrNull()
+                        ?.let { tabHosts[tabId] = it }
+                    onPageStarted(tabId, url.orEmpty())
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    runCatching { Uri.parse(url.orEmpty()).host }
+                        .getOrNull()
+                        ?.let { tabHosts[tabId] = it }
+                    if (!isPrivate) {
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
+                    onPageFinished(
+                        tabId,
+                        url.orEmpty(),
+                        view?.title.orEmpty(),
+                        view?.canGoBack() ?: false,
+                        view?.canGoForward() ?: false
+                    )
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    val crashedView = webViews.remove(tabId) ?: view
+                    if (crashedView != null) {
+                        (crashedView.parent as? ViewGroup)?.removeView(crashedView)
+                        (crashedView.context as? MutableContextWrapper)?.baseContext = appContext
+                        runCatching { crashedView.destroy() }
+                    }
+                    onRenderProcessGone(tabId)
+                    // Returning true prevents the Android system from killing the entire KURD Browser process.
+                    return true
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    onProgressChanged(tabId, newProgress)
+                }
+
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (!title.isNullOrBlank()) {
+                        onTitleReceived(tabId, title)
+                    }
+                }
+
+                override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
+                    onIconReceived(tabId, icon)
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (filePathCallback == null) return false
+                    onFileChooserRequested(filePathCallback, fileChooserParams)
+                    return true
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    if (request == null) return
+                    val origin = request.origin?.toString().orEmpty()
+                    val types = mutableListOf<SitePermissionType>()
+                    request.resources.forEach { res ->
+                        when (res) {
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> types.add(SitePermissionType.CAMERA)
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> types.add(SitePermissionType.MICROPHONE)
+                        }
+                    }
+                    if (types.isEmpty()) {
+                        request.deny()
+                        return
+                    }
+                    onSitePermissionRequested(origin, types) { granted ->
+                        if (granted) request.grant(request.resources) else request.deny()
+                    }
+                }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?
+                ) {
+                    if (callback == null) return
+                    onSitePermissionRequested(origin.orEmpty(), listOf(SitePermissionType.LOCATION)) { granted ->
+                        callback.invoke(origin, granted, false)
+                    }
+                }
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view != null && callback != null) {
+                        onShowCustomView(view, callback)
+                    } else {
+                        callback?.onCustomViewHidden()
+                    }
+                }
+
+                override fun onHideCustomView() {
+                    onHideCustomView()
+                }
+
+                override fun getDefaultVideoPoster(): Bitmap {
+                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                }
+            }
+        }
+
+        webViews[tabId] = webView
+        return webView
+    }
+
+    fun loadUrl(tabId: String, url: String, isPrivate: Boolean, desktopMode: Boolean) {
+        if (url == UrlResolver.HOME_URL || UrlResolver.isKurdSearchUrl(url)) return
+        runCatching { Uri.parse(url).host }.getOrNull()?.let { tabHosts[tabId] = it }
+        val webView = getOrCreateWebView(tabId, isPrivate, desktopMode)
+        if (webView.url != url) {
+            webView.loadUrl(url)
+        }
+    }
+
+    fun applyDesktopMode(webView: WebView, desktopMode: Boolean) {
+        val targetUa = if (desktopMode) desktopUserAgent else mobileUserAgent
+        if (webView.settings.userAgentString != targetUa) {
+            webView.settings.userAgentString = targetUa
+            webView.settings.useWideViewPort = true
+            webView.settings.loadWithOverviewMode = true
+        }
+    }
+
+    fun setDesktopModeAndReload(tabId: String, desktopMode: Boolean) {
+        val wv = webViews[tabId] ?: return
+        applyDesktopMode(wv, desktopMode)
+        wv.reload()
+    }
+
+    fun goBack(tabId: String): Boolean {
+        val wv = webViews[tabId] ?: return false
+        return if (wv.canGoBack()) {
+            wv.goBack()
+            true
+        } else {
+            false
+        }
+    }
+
+    fun goForward(tabId: String) {
+        val wv = webViews[tabId] ?: return
+        if (wv.canGoForward()) wv.goForward()
+    }
+
+    fun reload(tabId: String) {
+        webViews[tabId]?.reload()
+    }
+
+    fun stopLoading(tabId: String) {
+        webViews[tabId]?.stopLoading()
+    }
+
+    fun findInPage(tabId: String, query: String) {
+        val wv = webViews[tabId] ?: return
+        if (query.isBlank()) {
+            wv.clearMatches()
+        } else {
+            wv.findAllAsync(query)
+        }
+    }
+
+    fun findNext(tabId: String, forward: Boolean) {
+        webViews[tabId]?.findNext(forward)
+    }
+
+    fun clearFindInPage(tabId: String) {
+        webViews[tabId]?.clearMatches()
+    }
+
+    fun capturePreview(tabId: String): Bitmap? {
+        val wv = webViews[tabId] ?: return null
+        if (!wv.isAttachedToWindow || wv.width <= 0 || wv.height <= 0 || wv.visibility != View.VISIBLE) return null
+        return try {
+            val targetW = 320
+            val scale = targetW.toFloat() / wv.width.toFloat()
+            val targetH = (wv.height * scale).toInt().coerceIn(180, 560)
+            val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+            val canvas = Canvas(bitmap)
+            canvas.scale(scale, scale)
+            wv.draw(canvas)
+            bitmap
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun destroyTabWebView(tabId: String, isPrivate: Boolean) {
+        tabHosts.remove(tabId)
+        val wv = webViews.remove(tabId) ?: return
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        (wv.context as? MutableContextWrapper)?.baseContext = appContext
+        if (isPrivate) {
+            runCatching {
+                wv.clearHistory()
+                wv.clearFormData()
+                wv.clearCache(true)
+            }
+        }
+        runCatching { wv.destroy() }
+    }
+
+    fun flushCookies() {
+        runCatching {
+            CookieManager.getInstance().flush()
+        }
+    }
+
+    fun clearPrivateSessionData() {
+        runCatching {
+            CookieManager.getInstance().removeSessionCookies(null)
+            CookieManager.getInstance().flush()
+        }
+        runCatching {
+            WebStorage.getInstance().deleteAllData()
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WebViewDatabase.getInstance(appContext).clearFormData()
+            } else {
+                @Suppress("DEPRECATION")
+                WebViewDatabase.getInstance(appContext).clearFormData()
+            }
+        }
+    }
+}

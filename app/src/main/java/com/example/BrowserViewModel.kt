@@ -1,0 +1,1018 @@
+package com.example
+
+import android.app.Application
+import android.app.role.RoleManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.view.View
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.KurdMiniAiService
+import com.example.ai.KurdMiniAiState
+import com.example.auth.GoogleAuthManager
+import com.example.auth.GoogleProfileInfo
+import com.example.downloads.RealDownloadManager
+import com.example.engine.LinkContextAction
+import com.example.engine.WebViewRegistry
+import com.example.localization.AppLanguage
+import com.example.permissions.BrowserPermissionManager
+import com.example.permissions.PendingSitePermissionPrompt
+import com.example.search.KurdNewsResult
+import com.example.search.KurdSearchService
+import com.example.search.KurdSearchTab
+import com.example.search.SearchEngine
+import com.example.search.SearchSuggestion
+import com.example.search.SearchSuggestionService
+import com.example.search.UrlResolver
+import com.example.ui.screens.KurdSearchUiState
+import com.example.storage.BookmarkEntity
+import com.example.storage.BrowserPreferences
+import com.example.storage.BrowserRepository
+import com.example.storage.DownloadEntity
+import com.example.storage.HistoryEntity
+import com.example.storage.KurdBrowserDatabase
+import com.example.storage.PermissionDecision
+import com.example.storage.PreferencesRepository
+import com.example.storage.SitePermissionEntity
+import com.example.storage.SitePermissionType
+import com.example.tabs.TabManager
+import com.example.tabs.TabManagerState
+import com.example.theme.BrowserThemeConfig
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class BrowserDestination {
+    BROWSER,
+    TABS,
+    BOOKMARKS,
+    HISTORY,
+    DOWNLOADS,
+    THEME_STUDIO,
+    SETTINGS
+}
+
+data class QuickShortcut(
+    val title: String,
+    val url: String,
+    val badge: String
+)
+
+data class PendingExternalAppPrompt(
+    val intent: Intent,
+    val url: String
+)
+
+data class PendingFileChooser(
+    val callback: ValueCallback<Array<Uri>>,
+    val acceptTypes: Array<String>,
+    val allowMultiple: Boolean
+)
+
+class BrowserViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = KurdBrowserDatabase.getInstance(application)
+    private val repository = BrowserRepository(db)
+    private val prefsRepo = PreferencesRepository(application)
+    val downloadManager = RealDownloadManager(application, repository)
+    val permissionManager = BrowserPermissionManager(repository)
+    private val suggestionService = SearchSuggestionService()
+    private val kurdSearchService = KurdSearchService()
+    val tabManager = TabManager()
+
+    val preferencesState: StateFlow<BrowserPreferences?> = prefsRepo.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val currentPrefs: BrowserPreferences
+        get() = preferencesState.value ?: BrowserPreferences()
+
+    private val _kurdSearchStates = MutableStateFlow<Map<String, KurdSearchUiState>>(emptyMap())
+    val kurdSearchStates: StateFlow<Map<String, KurdSearchUiState>> = _kurdSearchStates.asStateFlow()
+
+    val tabState: StateFlow<TabManagerState> = tabManager.state
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bookmarkFolders: StateFlow<List<String>> = repository.bookmarkFolders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val history: StateFlow<List<HistoryEntity>> = repository.history
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentSites: StateFlow<List<HistoryEntity>> = repository.recentSites
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloads: StateFlow<List<DownloadEntity>> = repository.downloads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val sitePermissions: StateFlow<List<SitePermissionEntity>> = repository.sitePermissions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val authProfile: StateFlow<GoogleProfileInfo?> = GoogleAuthManager.observeAuthState()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _destination = MutableStateFlow(BrowserDestination.BROWSER)
+    val destination: StateFlow<BrowserDestination> = _destination.asStateFlow()
+
+    private val _suggestions = MutableStateFlow<List<SearchSuggestion>>(emptyList())
+    val suggestions: StateFlow<List<SearchSuggestion>> = _suggestions.asStateFlow()
+
+    private val _externalAppPrompt = MutableStateFlow<PendingExternalAppPrompt?>(null)
+    val externalAppPrompt: StateFlow<PendingExternalAppPrompt?> = _externalAppPrompt.asStateFlow()
+
+    private val _fileChooserRequest = MutableStateFlow<PendingFileChooser?>(null)
+    val fileChooserRequest: StateFlow<PendingFileChooser?> = _fileChooserRequest.asStateFlow()
+
+    private val _longPressLink = MutableStateFlow<LinkContextAction?>(null)
+    val longPressLink: StateFlow<LinkContextAction?> = _longPressLink.asStateFlow()
+
+    private val _isDefaultBrowser = MutableStateFlow(false)
+    val isDefaultBrowser: StateFlow<Boolean> = _isDefaultBrowser.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _runtimePermissionNeeded = MutableStateFlow<List<String>>(emptyList())
+    val runtimePermissionNeeded: StateFlow<List<String>> = _runtimePermissionNeeded.asStateFlow()
+
+    private val _fullscreenVideoView = MutableStateFlow<View?>(null)
+    val fullscreenVideoView: StateFlow<View?> = _fullscreenVideoView.asStateFlow()
+    private var fullscreenVideoCallback: WebChromeClient.CustomViewCallback? = null
+
+    private val _footballNews = MutableStateFlow<List<KurdNewsResult>>(emptyList())
+    val footballNews: StateFlow<List<KurdNewsResult>> = _footballNews.asStateFlow()
+
+    private val _isFootballLoading = MutableStateFlow(false)
+    val isFootballLoading: StateFlow<Boolean> = _isFootballLoading.asStateFlow()
+
+    private var pendingRuntimePermissionAction: ((Boolean) -> Unit)? = null
+    private var suggestionJob: Job? = null
+    private val miniAiJobs = mutableMapOf<String, Job>()
+
+    val quickShortcuts: List<QuickShortcut> = listOf(
+        QuickShortcut("DuckDuckGo", "https://duckduckgo.com", "DDG"),
+        QuickShortcut("Wikipedia", "https://en.wikipedia.org", "W"),
+        QuickShortcut("Kurdish Wiki", "https://ckb.wikipedia.org", "کوردی"),
+        QuickShortcut("GitHub", "https://github.com", "GH"),
+        QuickShortcut("OpenStreetMap", "https://www.openstreetmap.org", "OSM"),
+        QuickShortcut("Internet Archive", "https://archive.org", "IA")
+    )
+
+    val webViewRegistry: WebViewRegistry = WebViewRegistry(
+        appContext = application.applicationContext,
+        isAdBlockEnabled = { currentPrefs.adBlockEnabled },
+        onPageStarted = { tabId, url ->
+            tabManager.updateTab(tabId) {
+                it.copy(url = url.ifBlank { it.url }, isLoading = true, progress = 12)
+            }
+            val currentTab = (tabState.value.normalTabs + tabState.value.privateTabs).firstOrNull { it.id == tabId }
+            if (currentTab != null && !currentTab.isPrivate) {
+                viewModelScope.launch { persistNormalTabs() }
+            }
+        },
+        onPageFinished = { tabId, url, title, canBack, canForward ->
+            val currentTab = (tabState.value.normalTabs + tabState.value.privateTabs).firstOrNull { it.id == tabId }
+            val resolvedTitle = title.ifBlank { currentTab?.title.orEmpty().ifBlank { url } }
+            val faviconUrl = buildFaviconUrl(url)
+            tabManager.updateTab(tabId) {
+                it.copy(
+                    url = url.ifBlank { it.url },
+                    title = resolvedTitle,
+                    isLoading = false,
+                    progress = 100,
+                    canGoBack = canBack,
+                    canGoForward = canForward,
+                    faviconUrl = faviconUrl ?: it.faviconUrl
+                )
+            }
+            if (currentTab != null && !currentTab.isPrivate && currentPrefs.recordHistory) {
+                viewModelScope.launch {
+                    repository.recordHistoryVisit(resolvedTitle, url, faviconUrl)
+                    persistNormalTabs()
+                }
+            }
+        },
+        onProgressChanged = { tabId, progress ->
+            tabManager.updateTab(tabId) {
+                it.copy(progress = progress, isLoading = progress < 100)
+            }
+        },
+        onTitleReceived = { tabId, title ->
+            tabManager.updateTab(tabId) { it.copy(title = title) }
+        },
+        onIconReceived = { tabId, icon ->
+            if (icon != null) {
+                tabManager.updateTab(tabId) { it.copy(faviconBitmap = icon) }
+            }
+        },
+        onBlockedAd = { tabId ->
+            tabManager.incrementBlockedAds(tabId)
+        },
+        onDownloadRequested = { url, userAgent, contentDisposition, mimeType, contentLength ->
+            downloadManager.enqueueDownload(url, userAgent, contentDisposition, mimeType, contentLength)
+            showToast("Download started")
+        },
+        onExternalAppRequested = { intent, url ->
+            _externalAppPrompt.value = PendingExternalAppPrompt(intent, url)
+        },
+        onFileChooserRequested = { callback, params ->
+            val types = params?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray() ?: arrayOf("*/*")
+            val multiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+            _fileChooserRequest.value = PendingFileChooser(callback, types, multiple)
+        },
+        onSitePermissionRequested = { origin, types, onDecision ->
+            handleWebsitePermissionRequest(origin, types, onDecision)
+        },
+        onLongPressLink = { action ->
+            _longPressLink.value = action
+        },
+        onRenderProcessGone = { tabId ->
+            tabManager.updateTab(tabId) {
+                it.copy(isLoading = false, isSuspended = true, progress = 0)
+            }
+            showToast("Page renderer reset — tap reload to continue")
+        },
+        onShowCustomView = { view, callback ->
+            fullscreenVideoCallback?.onCustomViewHidden()
+            fullscreenVideoCallback = callback
+            _fullscreenVideoView.value = view
+        },
+        onHideCustomView = {
+            _fullscreenVideoView.value = null
+            fullscreenVideoCallback = null
+        }
+    )
+
+    fun exitFullscreenVideo() {
+        fullscreenVideoCallback?.onCustomViewHidden()
+        fullscreenVideoCallback = null
+        _fullscreenVideoView.value = null
+    }
+
+    init {
+        viewModelScope.launch {
+            val prefs = prefsRepo.preferencesFlow.first()
+            if (prefs.rememberSessionOnClose) {
+                val saved = repository.getSavedTabs()
+                tabManager.restoreNormalTabs(saved, prefs.savedClosedTabs)
+                val active = tabState.value.activeTab
+                if (active != null && active.isKurdSearch) {
+                    val q = UrlResolver.extractKurdSearchQuery(active.url)
+                    if (q.isNotBlank()) {
+                        executeKurdSearch(active.id, q, isPrivate = false)
+                    }
+                }
+            } else {
+                repository.replaceSavedTabs(emptyList())
+            }
+        }
+        refreshDefaultBrowserStatus()
+        refreshFootballNews()
+    }
+
+    fun saveSessionSnapshot() {
+        webViewRegistry.flushCookies()
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                persistNormalTabs()
+                prefsRepo.saveClosedTabs(
+                    if (currentPrefs.rememberSessionOnClose) tabState.value.closedTabs else emptyList()
+                )
+            }
+        }
+    }
+
+    fun refreshFootballNews() {
+        if (_isFootballLoading.value) return
+        _isFootballLoading.value = true
+        viewModelScope.launch {
+            val news = kurdSearchService.fetchFootballHomeNews()
+            _footballNews.value = news
+            _isFootballLoading.value = false
+        }
+    }
+
+    fun navigateTo(dest: BrowserDestination) {
+        if (dest == BrowserDestination.TABS) {
+            tabState.value.activeTab?.let { active ->
+                if (!active.isHome) {
+                    tabManager.updatePreview(active.id, webViewRegistry.capturePreview(active.id))
+                }
+            }
+        }
+        _destination.value = dest
+    }
+
+    fun navigateInput(rawInput: String) {
+        val active = tabState.value.activeTab ?: tabManager.newTab()
+        val engine = SearchEngine.fromId(currentPrefs.searchEngineId)
+        val targetUrl = UrlResolver.resolveInput(rawInput, engine)
+        _suggestions.value = emptyList()
+        when {
+            targetUrl == UrlResolver.HOME_URL -> {
+                tabManager.updateTab(active.id) {
+                    it.copy(
+                        url = UrlResolver.HOME_URL,
+                        title = "",
+                        isLoading = false,
+                        canGoBack = false,
+                        canGoForward = false,
+                        lastSearchUrl = null
+                    )
+                }
+                if (!active.isPrivate) {
+                    viewModelScope.launch { persistNormalTabs() }
+                }
+            }
+            UrlResolver.isKurdSearchUrl(targetUrl) -> {
+                val query = UrlResolver.extractKurdSearchQuery(targetUrl)
+                tabManager.updateTab(active.id) {
+                    it.copy(
+                        url = targetUrl,
+                        title = "$query — KURD Search",
+                        isLoading = true,
+                        progress = 40,
+                        isSuspended = false,
+                        lastSearchUrl = targetUrl
+                    )
+                }
+                executeKurdSearch(active.id, query, active.isPrivate)
+                if (!active.isPrivate) {
+                    viewModelScope.launch { persistNormalTabs() }
+                }
+            }
+            else -> {
+                val preservedSearchUrl = if (active.isKurdSearch) active.url else active.lastSearchUrl
+                tabManager.updateTab(active.id) {
+                    it.copy(
+                        url = targetUrl,
+                        isSuspended = false,
+                        blockedAdsCount = 0,
+                        lastSearchUrl = preservedSearchUrl
+                    )
+                }
+                webViewRegistry.loadUrl(active.id, targetUrl, active.isPrivate, active.desktopMode)
+            }
+        }
+    }
+
+    fun submitKurdSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        navigateInput(UrlResolver.buildKurdSearchUrl(trimmed))
+    }
+
+    fun retryKurdSearch() {
+        val active = tabState.value.activeTab ?: return
+        if (!active.isKurdSearch) return
+        val query = UrlResolver.extractKurdSearchQuery(active.url)
+        val currentTab = _kurdSearchStates.value[active.id]?.activeTab ?: KurdSearchTab.ALL
+        if (currentTab == KurdSearchTab.ALL || currentTab == KurdSearchTab.TOPICS) {
+            executeKurdSearch(active.id, query, active.isPrivate)
+        } else {
+            loadSearchCategory(active.id, query, currentTab, forceRefresh = true)
+        }
+    }
+
+    fun selectKurdSearchTab(tab: KurdSearchTab) {
+        val active = tabState.value.activeTab ?: return
+        if (!active.isKurdSearch) return
+        val query = UrlResolver.extractKurdSearchQuery(active.url)
+        val existing = _kurdSearchStates.value[active.id] ?: KurdSearchUiState(query = query)
+        _kurdSearchStates.value = _kurdSearchStates.value + (active.id to existing.copy(activeTab = tab))
+        if (tab == KurdSearchTab.IMAGES || tab == KurdSearchTab.VIDEOS || tab == KurdSearchTab.NEWS) {
+            loadSearchCategory(active.id, query, tab, forceRefresh = false)
+        }
+    }
+
+    private fun loadSearchCategory(tabId: String, query: String, category: KurdSearchTab, forceRefresh: Boolean) {
+        val existing = _kurdSearchStates.value[tabId] ?: KurdSearchUiState(query = query, activeTab = category)
+        val alreadyLoaded = when (category) {
+            KurdSearchTab.IMAGES -> existing.imagesLoaded
+            KurdSearchTab.VIDEOS -> existing.videosLoaded
+            KurdSearchTab.NEWS -> existing.newsLoaded
+            else -> true
+        }
+        if (alreadyLoaded && !forceRefresh) return
+
+        _kurdSearchStates.value = _kurdSearchStates.value + (
+            tabId to existing.copy(activeTab = category, isTabLoading = true)
+            )
+
+        viewModelScope.launch {
+            when (category) {
+                KurdSearchTab.IMAGES -> {
+                    val imgs = kurdSearchService.searchImages(query)
+                    val cur = _kurdSearchStates.value[tabId] ?: existing
+                    _kurdSearchStates.value = _kurdSearchStates.value + (
+                        tabId to cur.copy(isTabLoading = false, images = imgs, imagesLoaded = true)
+                        )
+                }
+                KurdSearchTab.VIDEOS -> {
+                    val vids = kurdSearchService.searchVideos(query)
+                    val cur = _kurdSearchStates.value[tabId] ?: existing
+                    _kurdSearchStates.value = _kurdSearchStates.value + (
+                        tabId to cur.copy(isTabLoading = false, videos = vids, videosLoaded = true)
+                        )
+                }
+                KurdSearchTab.NEWS -> {
+                    val articles = kurdSearchService.searchNews(query)
+                    val cur = _kurdSearchStates.value[tabId] ?: existing
+                    _kurdSearchStates.value = _kurdSearchStates.value + (
+                        tabId to cur.copy(isTabLoading = false, news = articles, newsLoaded = true)
+                        )
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun executeKurdSearch(tabId: String, query: String, isPrivate: Boolean) {
+        val initialAiState = if (currentPrefs.miniAiSearchEnabled) {
+            KurdMiniAiState.Loading
+        } else {
+            KurdMiniAiState.Idle
+        }
+        _kurdSearchStates.value = _kurdSearchStates.value + (
+            tabId to KurdSearchUiState(
+                query = query,
+                activeTab = KurdSearchTab.ALL,
+                isLoading = true,
+                miniAiState = initialAiState
+            )
+        )
+        if (currentPrefs.miniAiSearchEnabled) {
+            launchMiniAiForTab(tabId, query, isPrivate)
+        } else {
+            miniAiJobs.remove(tabId)?.cancel()
+        }
+        viewModelScope.launch {
+            val response = kurdSearchService.searchAll(query)
+            val current = _kurdSearchStates.value[tabId]
+            _kurdSearchStates.value = _kurdSearchStates.value + (
+                tabId to KurdSearchUiState(
+                    query = query,
+                    activeTab = current?.activeTab ?: KurdSearchTab.ALL,
+                    isLoading = false,
+                    response = response,
+                    images = response.previewImages,
+                    news = response.previewNews,
+                    miniAiState = current?.miniAiState ?: initialAiState,
+                    miniAiRemembered = current?.miniAiRemembered ?: false
+                )
+            )
+            tabManager.updateTab(tabId) {
+                it.copy(isLoading = false, progress = 100)
+            }
+            if (!isPrivate && currentPrefs.recordHistory && query.isNotBlank()) {
+                repository.recordHistoryVisit("$query — KURD Search", UrlResolver.buildKurdSearchUrl(query), null)
+            }
+        }
+    }
+
+    private fun launchMiniAiForTab(tabId: String, query: String, isPrivate: Boolean) {
+        miniAiJobs.remove(tabId)?.cancel()
+        val job = viewModelScope.launch {
+            if (!isPrivate) {
+                KurdMiniAiService.extractRememberNote(query)?.let { note ->
+                    prefsRepo.addAiMemory(note)
+                    val cur = _kurdSearchStates.value[tabId]
+                    if (cur != null) {
+                        _kurdSearchStates.value = _kurdSearchStates.value + (
+                            tabId to cur.copy(miniAiRemembered = true)
+                        )
+                    }
+                }
+            }
+            val memories = if (isPrivate) {
+                emptyList()
+            } else {
+                prefsRepo.preferencesFlow.first().aiMemories
+            }
+            KurdMiniAiService.streamSearchAnswer(
+                query = query,
+                language = currentPrefs.language,
+                rememberedNotes = memories
+            ).collect { aiState ->
+                val cur = _kurdSearchStates.value[tabId] ?: KurdSearchUiState(query = query)
+                _kurdSearchStates.value = _kurdSearchStates.value + (
+                    tabId to cur.copy(miniAiState = aiState)
+                )
+            }
+        }
+        miniAiJobs[tabId] = job
+    }
+
+    fun retryMiniAi() {
+        val active = tabState.value.activeTab ?: return
+        if (!active.isKurdSearch) return
+        val query = UrlResolver.extractKurdSearchQuery(active.url)
+        if (query.isBlank()) return
+        launchMiniAiForTab(active.id, query, active.isPrivate)
+    }
+
+    fun rememberMiniAiAnswer(query: String, answer: String) {
+        val active = tabState.value.activeTab ?: return
+        if (active.isPrivate) {
+            showToast("Private mode does not save memories")
+            return
+        }
+        val compactAnswer = answer.replace(Regex("\\s+"), " ").trim().take(130)
+        val note = "$query -> $compactAnswer"
+        viewModelScope.launch {
+            prefsRepo.addAiMemory(note)
+            val cur = _kurdSearchStates.value[active.id]
+            if (cur != null) {
+                _kurdSearchStates.value = _kurdSearchStates.value + (
+                    active.id to cur.copy(miniAiRemembered = true)
+                )
+            }
+            showToast("Saved to KURD device memory")
+        }
+    }
+
+    fun openUrlInNewTab(url: String, isPrivate: Boolean = tabState.value.activeSessionIsPrivate, switchToTab: Boolean = true) {
+        val created = tabManager.newTab(url = url, isPrivate = isPrivate, switchToTab = switchToTab)
+        when {
+            UrlResolver.isKurdSearchUrl(url) -> {
+                val query = UrlResolver.extractKurdSearchQuery(url)
+                tabManager.updateTab(created.id) {
+                    it.copy(title = "$query — KURD Search", lastSearchUrl = url)
+                }
+                executeKurdSearch(created.id, query, isPrivate)
+            }
+            url != UrlResolver.HOME_URL -> {
+                webViewRegistry.loadUrl(created.id, url, created.isPrivate, created.desktopMode)
+            }
+        }
+        if (switchToTab) {
+            _destination.value = BrowserDestination.BROWSER
+        }
+        if (!isPrivate) {
+            viewModelScope.launch { persistNormalTabs() }
+        }
+    }
+
+    fun goHome() {
+        val active = tabState.value.activeTab ?: return
+        tabManager.updateTab(active.id) {
+            it.copy(url = UrlResolver.HOME_URL, title = "", isLoading = false, progress = 0, lastSearchUrl = null)
+        }
+        if (!active.isPrivate) {
+            viewModelScope.launch { persistNormalTabs() }
+        }
+    }
+
+    fun goBack(): Boolean {
+        val active = tabState.value.activeTab ?: return false
+        if (active.isHome) return false
+        if (active.isKurdSearch) {
+            goHome()
+            return true
+        }
+        val handled = webViewRegistry.goBack(active.id)
+        if (!handled) {
+            val searchUrl = active.lastSearchUrl
+            if (!searchUrl.isNullOrBlank()) {
+                val query = UrlResolver.extractKurdSearchQuery(searchUrl)
+                tabManager.updateTab(active.id) {
+                    it.copy(
+                        url = searchUrl,
+                        title = "$query — KURD Search",
+                        isLoading = false,
+                        progress = 100
+                    )
+                }
+                if (_kurdSearchStates.value[active.id]?.query != query) {
+                    executeKurdSearch(active.id, query, active.isPrivate)
+                }
+            } else {
+                goHome()
+            }
+        }
+        return true
+    }
+
+    fun goForward() {
+        val active = tabState.value.activeTab ?: return
+        if (!active.isHome && !active.isKurdSearch) webViewRegistry.goForward(active.id)
+    }
+
+    fun reloadOrStop() {
+        val active = tabState.value.activeTab ?: return
+        if (active.isHome) return
+        if (active.isKurdSearch) {
+            retryKurdSearch()
+            return
+        }
+        if (active.isLoading) {
+            webViewRegistry.stopLoading(active.id)
+            tabManager.updateTab(active.id) { it.copy(isLoading = false) }
+        } else {
+            tabManager.updateTab(active.id) { it.copy(isSuspended = false) }
+            webViewRegistry.reload(active.id)
+        }
+    }
+
+    fun toggleDesktopMode() {
+        val active = tabState.value.activeTab ?: return
+        val next = !active.desktopMode
+        tabManager.updateTab(active.id) { it.copy(desktopMode = next) }
+        if (!active.isHome && !active.isKurdSearch) {
+            webViewRegistry.setDesktopModeAndReload(active.id, next)
+        }
+        if (!active.isPrivate) {
+            viewModelScope.launch { persistNormalTabs() }
+        }
+    }
+
+    fun selectTab(tabId: String) {
+        tabManager.selectTab(tabId)
+        val selected = (tabState.value.normalTabs + tabState.value.privateTabs).firstOrNull { it.id == tabId }
+        if (selected != null) {
+            if (selected.isKurdSearch && _kurdSearchStates.value[selected.id] == null) {
+                executeKurdSearch(selected.id, UrlResolver.extractKurdSearchQuery(selected.url), selected.isPrivate)
+            } else if (!selected.isHome && !selected.isKurdSearch && selected.isSuspended) {
+                tabManager.updateTab(selected.id) { it.copy(isSuspended = false) }
+                webViewRegistry.loadUrl(selected.id, selected.url, selected.isPrivate, selected.desktopMode)
+            }
+        }
+        _destination.value = BrowserDestination.BROWSER
+        viewModelScope.launch { persistNormalTabs() }
+    }
+
+    fun closeTab(tabId: String) {
+        val wasPrivate = tabState.value.privateTabs.any { it.id == tabId }
+        val (privateEnded, removedIds) = tabManager.closeTab(tabId)
+        removedIds.forEach {
+            miniAiJobs.remove(it)?.cancel()
+            webViewRegistry.destroyTabWebView(it, wasPrivate)
+        }
+        if (privateEnded) {
+            webViewRegistry.clearPrivateSessionData()
+        }
+        viewModelScope.launch {
+            persistNormalTabs()
+            prefsRepo.saveClosedTabs(if (currentPrefs.rememberSessionOnClose) tabState.value.closedTabs else emptyList())
+        }
+    }
+
+    fun closeAllTabs(privateSession: Boolean) {
+        val (privateEnded, removedIds) = tabManager.closeAllTabs(privateSession)
+        removedIds.forEach {
+            miniAiJobs.remove(it)?.cancel()
+            webViewRegistry.destroyTabWebView(it, privateSession)
+        }
+        if (privateEnded) {
+            webViewRegistry.clearPrivateSessionData()
+        }
+        viewModelScope.launch {
+            persistNormalTabs()
+            prefsRepo.saveClosedTabs(if (currentPrefs.rememberSessionOnClose) tabState.value.closedTabs else emptyList())
+        }
+    }
+
+    fun restoreLastClosedTab() {
+        val restored = tabManager.restoreLastClosedTab() ?: return
+        when {
+            UrlResolver.isKurdSearchUrl(restored.url) -> {
+                val query = UrlResolver.extractKurdSearchQuery(restored.url)
+                executeKurdSearch(restored.id, query, isPrivate = false)
+            }
+            !restored.isHome -> {
+                webViewRegistry.loadUrl(restored.id, restored.url, false, restored.desktopMode)
+            }
+        }
+        _destination.value = BrowserDestination.BROWSER
+        viewModelScope.launch {
+            persistNormalTabs()
+            prefsRepo.saveClosedTabs(if (currentPrefs.rememberSessionOnClose) tabState.value.closedTabs else emptyList())
+        }
+    }
+
+    fun duplicateTab(tabId: String) {
+        val duplicated = tabManager.duplicateTab(tabId) ?: return
+        when {
+            UrlResolver.isKurdSearchUrl(duplicated.url) -> {
+                val query = UrlResolver.extractKurdSearchQuery(duplicated.url)
+                executeKurdSearch(duplicated.id, query, duplicated.isPrivate)
+            }
+            !duplicated.isHome -> {
+                webViewRegistry.loadUrl(duplicated.id, duplicated.url, duplicated.isPrivate, duplicated.desktopMode)
+            }
+        }
+        _destination.value = BrowserDestination.BROWSER
+        if (!duplicated.isPrivate) {
+            viewModelScope.launch { persistNormalTabs() }
+        }
+    }
+
+    fun moveTab(tabId: String, delta: Int) {
+        tabManager.moveTab(tabId, delta)
+        viewModelScope.launch { persistNormalTabs() }
+    }
+
+    fun assignTabGroup(tabId: String, groupName: String?) {
+        tabManager.assignTabGroup(tabId, groupName)
+        viewModelScope.launch { persistNormalTabs() }
+    }
+
+    fun updateSuggestions(query: String) {
+        suggestionJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _suggestions.value = emptyList()
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            val localMatches = (bookmarks.value.map { SearchSuggestion(it.title, it.url, true) } +
+                history.value.map { SearchSuggestion(it.title, it.url, true) })
+                .filter {
+                    it.text.contains(trimmed, ignoreCase = true) ||
+                        (it.url?.contains(trimmed, ignoreCase = true) == true)
+                }
+                .distinctBy { it.url }
+                .take(3)
+            _suggestions.value = localMatches
+
+            delay(180)
+            val engine = SearchEngine.fromId(currentPrefs.searchEngineId)
+            val remote = suggestionService.fetchSuggestions(trimmed, engine)
+                .map { SearchSuggestion(it, null, false) }
+            _suggestions.value = (localMatches + remote).distinctBy { it.url ?: it.text }.take(7)
+        }
+    }
+
+    fun clearSuggestions() {
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+    }
+
+    // Bookmarks & History
+    fun toggleCurrentBookmark(folderName: String = "General") {
+        val active = tabState.value.activeTab ?: return
+        if (active.isHome) return
+        viewModelScope.launch {
+            val isAlready = bookmarks.value.any { it.url == active.url }
+            if (isAlready) {
+                repository.deleteBookmarkByUrl(active.url)
+            } else {
+                repository.addOrUpdateBookmark(active.title, active.url, folderName, active.faviconUrl)
+            }
+        }
+    }
+
+    fun saveBookmark(title: String, url: String, folderName: String) {
+        viewModelScope.launch {
+            repository.addOrUpdateBookmark(title, url, folderName, buildFaviconUrl(url))
+        }
+    }
+
+    fun updateBookmark(bookmark: BookmarkEntity) {
+        viewModelScope.launch { repository.updateBookmark(bookmark) }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch { repository.deleteBookmarkById(id) }
+    }
+
+    fun deleteHistoryItems(ids: List<Long>) {
+        viewModelScope.launch { repository.deleteHistoryItems(ids) }
+    }
+
+    fun clearAllHistory() {
+        viewModelScope.launch { repository.clearAllHistory() }
+    }
+
+    // Preferences & Theme Studio
+    fun setSetupCompleted(completed: Boolean) = viewModelScope.launch { prefsRepo.setSetupCompleted(completed) }
+    fun setLanguage(language: AppLanguage) = viewModelScope.launch { prefsRepo.setLanguage(language) }
+    fun setSearchEngine(id: String) = viewModelScope.launch { prefsRepo.setSearchEngine(id) }
+    fun setAdBlockEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAdBlockEnabled(enabled) }
+    fun setRecordHistory(enabled: Boolean) = viewModelScope.launch { prefsRepo.setRecordHistory(enabled) }
+
+    fun setRememberSessionOnClose(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setRememberSessionOnClose(enabled)
+            if (enabled) {
+                repository.replaceSavedTabs(tabManager.exportNormalTabsForPersistence())
+                prefsRepo.saveClosedTabs(tabState.value.closedTabs)
+            } else {
+                repository.replaceSavedTabs(emptyList())
+                prefsRepo.saveClosedTabs(emptyList())
+            }
+        }
+    }
+
+    fun setMiniAiSearchEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setMiniAiSearchEnabled(enabled) }
+    }
+
+    fun removeAiMemory(note: String) {
+        viewModelScope.launch { prefsRepo.removeAiMemory(note) }
+    }
+
+    fun clearAiMemories() {
+        viewModelScope.launch { prefsRepo.clearAiMemories() }
+    }
+
+    fun setDefaultPermission(type: SitePermissionType, decision: PermissionDecision) {
+        viewModelScope.launch { prefsRepo.setDefaultPermission(type, decision) }
+    }
+
+    fun setSitePermission(origin: String, type: SitePermissionType, decision: PermissionDecision) {
+        viewModelScope.launch { repository.setSitePermission(origin, type, decision) }
+    }
+
+    fun revokeSitePermission(origin: String, type: String) {
+        viewModelScope.launch { repository.revokeSitePermission(origin, type) }
+    }
+
+    fun selectTheme(themeId: String) = viewModelScope.launch { prefsRepo.selectTheme(themeId) }
+
+    fun updateOrSaveTheme(theme: BrowserThemeConfig, makeActive: Boolean = true) {
+        viewModelScope.launch {
+            val current = currentPrefs.savedThemes.toMutableList()
+            val idx = current.indexOfFirst { it.id == theme.id }
+            if (idx >= 0) {
+                current[idx] = theme
+            } else {
+                current.add(theme)
+            }
+            val activeId = if (makeActive) theme.id else currentPrefs.activeThemeId
+            prefsRepo.saveThemes(current, activeId)
+        }
+    }
+
+    fun deleteTheme(themeId: String) {
+        viewModelScope.launch {
+            val remaining = currentPrefs.savedThemes.filterNot { it.id == themeId && !it.isBuiltIn }
+            val nextActive = if (currentPrefs.activeThemeId == themeId) {
+                remaining.firstOrNull()?.id ?: "kurd_default"
+            } else {
+                currentPrefs.activeThemeId
+            }
+            prefsRepo.saveThemes(remaining, nextActive)
+        }
+    }
+
+    fun resetThemesToDefault() = viewModelScope.launch { prefsRepo.resetThemesToDefault() }
+
+    // External app / File chooser / Long press / Site permissions
+    fun dismissExternalAppPrompt() {
+        _externalAppPrompt.value = null
+    }
+
+    fun confirmExternalApp(context: Context) {
+        val pending = _externalAppPrompt.value ?: return
+        _externalAppPrompt.value = null
+        runCatching {
+            pending.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(pending.intent)
+        }.onFailure {
+            showToast("No compatible app found for this link")
+        }
+    }
+
+    fun completeFileChooser(uris: Array<Uri>?) {
+        val pending = _fileChooserRequest.value ?: return
+        _fileChooserRequest.value = null
+        pending.callback.onReceiveValue(uris)
+    }
+
+    fun dismissLongPressLink() {
+        _longPressLink.value = null
+    }
+
+    fun resolveRuntimePermissions(allGranted: Boolean) {
+        _runtimePermissionNeeded.value = emptyList()
+        pendingRuntimePermissionAction?.invoke(allGranted)
+        pendingRuntimePermissionAction = null
+    }
+
+    private fun handleWebsitePermissionRequest(
+        rawOrigin: String,
+        types: List<SitePermissionType>,
+        onDecision: (Boolean) -> Unit
+    ) {
+        val origin = UrlResolver.extractOrigin(rawOrigin).ifBlank { rawOrigin }
+        viewModelScope.launch {
+            val policy = permissionManager.checkEffectiveDecision(origin, types, currentPrefs)
+            when (policy) {
+                PermissionDecision.BLOCK -> onDecision(false)
+                PermissionDecision.ALLOW -> requestAndroidRuntimeIfNeeded(types, onDecision)
+                PermissionDecision.ASK -> {
+                    permissionManager.requestSitePrompt(
+                        PendingSitePermissionPrompt(
+                            origin = origin,
+                            requestedTypes = types,
+                            onResolve = { granted, rememberChoice ->
+                                permissionManager.dismissPrompt()
+                                if (rememberChoice) {
+                                    viewModelScope.launch {
+                                        val saved = if (granted) PermissionDecision.ALLOW else PermissionDecision.BLOCK
+                                        types.forEach { repository.setSitePermission(origin, it, saved) }
+                                    }
+                                }
+                                if (granted) {
+                                    requestAndroidRuntimeIfNeeded(types, onDecision)
+                                } else {
+                                    onDecision(false)
+                                }
+                            }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun requestAndroidRuntimeIfNeeded(
+        types: List<SitePermissionType>,
+        onDecision: (Boolean) -> Unit
+    ) {
+        val needed = buildList {
+            types.forEach { type ->
+                when (type) {
+                    SitePermissionType.CAMERA -> add(android.Manifest.permission.CAMERA)
+                    SitePermissionType.MICROPHONE -> add(android.Manifest.permission.RECORD_AUDIO)
+                    SitePermissionType.LOCATION -> add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    SitePermissionType.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        add(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+        }
+        val app = getApplication<Application>()
+        val missing = needed.filter {
+            app.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            onDecision(true)
+        } else {
+            pendingRuntimePermissionAction = onDecision
+            _runtimePermissionNeeded.value = missing
+        }
+    }
+
+    fun refreshDefaultBrowserStatus() {
+        val app = getApplication<Application>()
+        val confirmed = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rm = app.getSystemService(RoleManager::class.java)
+                rm != null && rm.isRoleHeld(RoleManager.ROLE_BROWSER)
+            } else {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                val resolved = app.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                resolved?.activityInfo?.packageName == app.packageName
+            }
+        } catch (_: Exception) {
+            false
+        }
+        _isDefaultBrowser.value = confirmed
+    }
+
+    fun showToast(message: String) {
+        _toastMessage.value = message
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    private suspend fun persistNormalTabs() {
+        if (currentPrefs.rememberSessionOnClose) {
+            repository.replaceSavedTabs(tabManager.exportNormalTabsForPersistence())
+        } else {
+            repository.replaceSavedTabs(emptyList())
+        }
+    }
+
+    private fun buildFaviconUrl(url: String?): String? {
+        if (url.isNullOrBlank() || !url.startsWith("http")) return null
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        val scheme = uri.scheme ?: return null
+        val host = uri.host ?: return null
+        return "$scheme://$host/favicon.ico"
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        (tabState.value.normalTabs + tabState.value.privateTabs).forEach {
+            webViewRegistry.destroyTabWebView(it.id, it.isPrivate)
+        }
+    }
+}

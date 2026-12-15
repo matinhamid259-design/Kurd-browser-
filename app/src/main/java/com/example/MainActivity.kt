@@ -1,0 +1,375 @@
+package com.example
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.configureAppCheck
+import com.example.ui.screens.BookmarksScreen
+import com.example.ui.screens.BrowserScreen
+import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SetupWizardScreen
+import com.example.ui.screens.TabManagerScreen
+import com.example.ui.screens.ThemeStudioScreen
+import com.example.ui.theme.KurdBrowserTheme
+import com.example.ui.theme.LocalReducedMotion
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: BrowserViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
+        enableEdgeToEdge()
+        handleIncomingIntent(intent)
+        setContent {
+            KurdBrowserRoot(viewModel = viewModel)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val url = intent.dataString ?: return
+            if (url.startsWith("http://", ignoreCase = true) ||
+                url.startsWith("https://", ignoreCase = true)
+            ) {
+                viewModel.openUrlInNewTab(url, isPrivate = false, switchToTab = true)
+            }
+        }
+    }
+}
+
+@Composable
+fun KurdBrowserRoot(viewModel: BrowserViewModel) {
+    val loadedPreferences by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val preferences = loadedPreferences
+    if (preferences == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(com.example.ui.theme.KurdDeepNavy)
+        )
+        return
+    }
+    val kurdSearchStates by viewModel.kurdSearchStates.collectAsStateWithLifecycle()
+    val footballNews by viewModel.footballNews.collectAsStateWithLifecycle()
+    val isFootballLoading by viewModel.isFootballLoading.collectAsStateWithLifecycle()
+    val tabState by viewModel.tabState.collectAsStateWithLifecycle()
+    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val bookmarkFolders by viewModel.bookmarkFolders.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val recentSites by viewModel.recentSites.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
+    val authProfile by viewModel.authProfile.collectAsStateWithLifecycle()
+    val destination by viewModel.destination.collectAsStateWithLifecycle()
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val externalAppPrompt by viewModel.externalAppPrompt.collectAsStateWithLifecycle()
+    val fileChooserRequest by viewModel.fileChooserRequest.collectAsStateWithLifecycle()
+    val longPressLink by viewModel.longPressLink.collectAsStateWithLifecycle()
+    val sitePermissionPrompt by viewModel.permissionManager.pendingPrompt.collectAsStateWithLifecycle()
+    val runtimePermissions by viewModel.runtimePermissionNeeded.collectAsStateWithLifecycle()
+    val isDefaultBrowser by viewModel.isDefaultBrowser.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val fullscreenVideoView by viewModel.fullscreenVideoView.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val activeTabId = tabState.activeTab?.id
+    DisposableEffect(lifecycleOwner, activeTabId) {
+        val observer = LifecycleEventObserver { _, event ->
+            val id = activeTabId
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (id != null) viewModel.webViewRegistry.pauseTab(id)
+                    viewModel.saveSessionSnapshot()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.saveSessionSnapshot()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (id != null) viewModel.webViewRegistry.resumeTab(id)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        viewModel.completeFileChooser(if (uris.isEmpty()) null else uris.toTypedArray())
+    }
+
+    val runtimePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { resultMap ->
+        viewModel.resolveRuntimePermissions(resultMap.values.all { it })
+    }
+
+    LaunchedEffect(fileChooserRequest) {
+        val req = fileChooserRequest ?: return@LaunchedEffect
+        fileChooserLauncher.launch(req.acceptTypes)
+    }
+
+    LaunchedEffect(runtimePermissions) {
+        if (runtimePermissions.isNotEmpty()) {
+            runtimePermissionLauncher.launch(runtimePermissions.toTypedArray())
+        }
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(toastMessage) {
+        val msg = toastMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearToast()
+    }
+
+    val isPrivateActive = tabState.activeSessionIsPrivate &&
+        preferences.setupCompleted &&
+        destination == BrowserDestination.BROWSER
+
+    KurdBrowserTheme(
+        themeConfig = preferences.activeTheme,
+        language = preferences.language,
+        isPrivateMode = isPrivateActive
+    ) {
+        val reducedMotion = LocalReducedMotion.current
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (!preferences.setupCompleted) {
+                SetupWizardScreen(
+                    preferences = preferences,
+                    authProfile = authProfile,
+                    isDefaultBrowser = isDefaultBrowser,
+                    onLanguageSelected = viewModel::setLanguage,
+                    onSearchEngineSelected = viewModel::setSearchEngine,
+                    onRefreshDefaultBrowser = viewModel::refreshDefaultBrowserStatus,
+                    onFinishSetup = { viewModel.setSetupCompleted(true) }
+                )
+            } else {
+                val activeUrl = tabState.activeTab?.url.orEmpty()
+                val isCurrentBookmarked = bookmarks.any { it.url == activeUrl }
+
+                AnimatedContent(
+                    targetState = destination,
+                    transitionSpec = {
+                        if (reducedMotion) {
+                            fadeIn() togetherWith fadeOut()
+                        } else {
+                            fadeIn() togetherWith fadeOut()
+                        }
+                    },
+                    label = "browser_nav"
+                ) { currentDest ->
+                    when (currentDest) {
+                        BrowserDestination.BROWSER -> BrowserScreen(
+                            preferences = preferences,
+                            tabState = tabState,
+                            kurdSearchStates = kurdSearchStates,
+                            footballNews = footballNews,
+                            isFootballLoading = isFootballLoading,
+                            isCurrentBookmarked = isCurrentBookmarked,
+                            recentSites = recentSites,
+                            quickShortcuts = viewModel.quickShortcuts,
+                            suggestions = suggestions,
+                            webViewRegistry = viewModel.webViewRegistry,
+                            externalAppPrompt = externalAppPrompt,
+                            longPressLink = longPressLink,
+                            sitePermissionPrompt = sitePermissionPrompt,
+                            onNavigateInput = viewModel::navigateInput,
+                            onSelectSearchTab = viewModel::selectKurdSearchTab,
+                            onSubmitKurdSearch = viewModel::submitKurdSearchQuery,
+                            onRetryKurdSearch = viewModel::retryKurdSearch,
+                            onRetryMiniAi = viewModel::retryMiniAi,
+                            onRememberMiniAi = viewModel::rememberMiniAiAnswer,
+                            onRefreshFootball = viewModel::refreshFootballNews,
+                            onSuggestionsQuery = viewModel::updateSuggestions,
+                            onClearSuggestions = viewModel::clearSuggestions,
+                            onGoHome = viewModel::goHome,
+                            onGoBack = viewModel::goBack,
+                            onGoForward = viewModel::goForward,
+                            onReloadOrStop = viewModel::reloadOrStop,
+                            onToggleDesktopMode = viewModel::toggleDesktopMode,
+                            onToggleBookmark = { viewModel.toggleCurrentBookmark() },
+                            onOpenNewTab = viewModel::openUrlInNewTab,
+                            onSelectTab = viewModel::selectTab,
+                            onCloseTab = viewModel::closeTab,
+                            onNavigateTo = viewModel::navigateTo,
+                            onDismissExternalPrompt = viewModel::dismissExternalAppPrompt,
+                            onConfirmExternalPrompt = { viewModel.confirmExternalApp(viewModel.getApplication()) },
+                            onDismissLongPressLink = viewModel::dismissLongPressLink,
+                            onDownloadUrl = { url -> viewModel.downloadManager.enqueueDownload(url) },
+                            onShowToast = viewModel::showToast
+                        )
+
+                        BrowserDestination.TABS -> TabManagerScreen(
+                            tabState = tabState,
+                            onBack = { viewModel.navigateTo(BrowserDestination.BROWSER) },
+                            onSwitchSession = { viewModel.tabManager.switchSession(it) },
+                            onSelectTab = viewModel::selectTab,
+                            onNewTab = { isPriv ->
+                                viewModel.openUrlInNewTab("kurd://home", isPrivate = isPriv, switchToTab = true)
+                            },
+                            onCloseTab = viewModel::closeTab,
+                            onCloseAll = viewModel::closeAllTabs,
+                            onRestoreTab = viewModel::restoreLastClosedTab,
+                            onDuplicateTab = viewModel::duplicateTab,
+                            onMoveTab = viewModel::moveTab,
+                            onAssignGroup = viewModel::assignTabGroup
+                        )
+
+                        BrowserDestination.BOOKMARKS -> BookmarksScreen(
+                            bookmarks = bookmarks,
+                            folders = bookmarkFolders,
+                            onBack = { viewModel.navigateTo(BrowserDestination.BROWSER) },
+                            onOpenUrl = { url ->
+                                viewModel.openUrlInNewTab(url, isPrivate = tabState.activeSessionIsPrivate, switchToTab = true)
+                            },
+                            onSaveBookmark = viewModel::saveBookmark,
+                            onUpdateBookmark = viewModel::updateBookmark,
+                            onDeleteBookmark = viewModel::deleteBookmark
+                        )
+
+                        BrowserDestination.HISTORY -> HistoryScreen(
+                            history = history,
+                            recordHistory = preferences.recordHistory,
+                            onToggleRecordHistory = viewModel::setRecordHistory,
+                            onBack = { viewModel.navigateTo(BrowserDestination.BROWSER) },
+                            onOpenUrl = { url ->
+                                viewModel.openUrlInNewTab(url, isPrivate = tabState.activeSessionIsPrivate, switchToTab = true)
+                            },
+                            onDeleteSelected = viewModel::deleteHistoryItems,
+                            onClearAll = viewModel::clearAllHistory
+                        )
+
+                        BrowserDestination.DOWNLOADS -> DownloadsScreen(
+                            downloads = downloads,
+                            onBack = { viewModel.navigateTo(BrowserDestination.BROWSER) },
+                            onPause = viewModel.downloadManager::pauseDownload,
+                            onResume = viewModel.downloadManager::resumeDownload,
+                            onCancel = viewModel.downloadManager::cancelDownload,
+                            onOpen = { item ->
+                                if (!viewModel.downloadManager.openDownloadedFile(item)) {
+                                    viewModel.showToast("No app found to open ${item.fileName}")
+                                }
+                            },
+                            onDelete = viewModel.downloadManager::deleteDownloadRecord
+                        )
+
+                        BrowserDestination.THEME_STUDIO -> ThemeStudioScreen(
+                            activeTheme = preferences.activeTheme,
+                            savedThemes = preferences.savedThemes,
+                            onSelectTheme = viewModel::selectTheme,
+                            onUpdateOrSaveTheme = viewModel::updateOrSaveTheme,
+                            onDeleteTheme = viewModel::deleteTheme,
+                            onResetDefault = viewModel::resetThemesToDefault,
+                            onBack = { viewModel.navigateTo(BrowserDestination.BROWSER) }
+                        )
+
+                        BrowserDestination.SETTINGS -> SettingsScreen(
+                            preferences = preferences,
+                            authProfile = authProfile,
+                            isDefaultBrowser = isDefaultBrowser,
+                            sitePermissions = sitePermissions,
+                            onBack = { viewModel.navigateTo(BrowserDestination.BROWSER) },
+                            onLanguageSelected = viewModel::setLanguage,
+                            onSearchEngineSelected = viewModel::setSearchEngine,
+                            onAdBlockToggled = viewModel::setAdBlockEnabled,
+                            onRememberSessionToggled = viewModel::setRememberSessionOnClose,
+                            onMiniAiToggled = viewModel::setMiniAiSearchEnabled,
+                            onRemoveAiMemory = viewModel::removeAiMemory,
+                            onClearAiMemories = viewModel::clearAiMemories,
+                            onDefaultPermissionChanged = viewModel::setDefaultPermission,
+                            onRevokeSitePermission = viewModel::revokeSitePermission,
+                            onOpenThemeStudio = { viewModel.navigateTo(BrowserDestination.THEME_STUDIO) },
+                            onRefreshDefaultBrowser = viewModel::refreshDefaultBrowserStatus,
+                            onRerunSetupWizard = { viewModel.setSetupCompleted(false) }
+                        )
+                    }
+                }
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(androidx.compose.ui.Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(16.dp)
+            )
+
+            fullscreenVideoView?.let { customView ->
+                BackHandler {
+                    viewModel.exitFullscreenVideo()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            android.widget.FrameLayout(ctx)
+                        },
+                        update = { container ->
+                            if (customView.parent !== container) {
+                                (customView.parent as? ViewGroup)?.removeView(customView)
+                                container.removeAllViews()
+                                container.addView(
+                                    customView,
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+                        },
+                        onRelease = { container ->
+                            container.removeAllViews()
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}

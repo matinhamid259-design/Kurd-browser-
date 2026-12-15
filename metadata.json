@@ -1,0 +1,6 @@
+{
+  "name": "KURD Browser",
+  "description": "KURD Browser — Cross-platform web browser for Android, Windows, and iOS with real WebView browsing, tab management, Theme Studio, ad-blocking, private mode, and English/Sorani Kurdish support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

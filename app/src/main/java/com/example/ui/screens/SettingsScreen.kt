@@ -1,0 +1,488 @@
+package com.example.ui.screens
+
+import android.app.role.RoleManager
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
+import com.example.BuildConfig
+import com.example.auth.GoogleAuthManager
+import com.example.auth.GoogleProfileInfo
+import com.example.localization.AppLanguage
+import com.example.localization.LocalBrowserStrings
+import com.example.search.SearchEngine
+import com.example.storage.BrowserPreferences
+import com.example.storage.PermissionDecision
+import com.example.storage.SitePermissionEntity
+import com.example.storage.SitePermissionType
+import com.example.ui.components.BrowserIcons
+import com.example.ui.theme.LocalBrowserThemeConfig
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    preferences: BrowserPreferences,
+    authProfile: GoogleProfileInfo?,
+    isDefaultBrowser: Boolean,
+    sitePermissions: List<SitePermissionEntity>,
+    onBack: () -> Unit,
+    onLanguageSelected: (AppLanguage) -> Unit,
+    onSearchEngineSelected: (String) -> Unit,
+    onAdBlockToggled: (Boolean) -> Unit,
+    onRememberSessionToggled: (Boolean) -> Unit,
+    onMiniAiToggled: (Boolean) -> Unit,
+    onRemoveAiMemory: (String) -> Unit,
+    onClearAiMemories: () -> Unit,
+    onDefaultPermissionChanged: (SitePermissionType, PermissionDecision) -> Unit,
+    onRevokeSitePermission: (String, String) -> Unit,
+    onOpenThemeStudio: () -> Unit,
+    onRefreshDefaultBrowser: () -> Unit,
+    onRerunSetupWizard: () -> Unit
+) {
+    BackHandler { onBack() }
+    val strings = LocalBrowserStrings.current
+    val themeConfig = LocalBrowserThemeConfig.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var authLoading by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { onRefreshDefaultBrowser() }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) onRefreshDefaultBrowser()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            TopAppBar(
+                title = { Text(strings.settings) },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_btn")) {
+                        Icon(BrowserIcons.back(themeConfig.iconStyle), contentDescription = strings.back)
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Google Account (Optional)
+            SettingsCard(title = strings.accountSection) {
+                if (authProfile != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!authProfile.photoUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = authProfile.photoUrl,
+                                contentDescription = authProfile.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else {
+                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(44.dp))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(authProfile.displayName, fontWeight = FontWeight.Bold)
+                            if (authProfile.email.isNotBlank()) {
+                                Text(authProfile.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        OutlinedButton(onClick = {
+                            GoogleAuthManager.signOut(context, scope)
+                        }) {
+                            Text(strings.signOut)
+                        }
+                    }
+                } else {
+                    Text(strings.notSignedIn, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            authLoading = true
+                            authError = null
+                            GoogleAuthManager.signInWithGoogle(
+                                context = context,
+                                scope = scope,
+                                onSuccess = { authLoading = false },
+                                onCancelled = { authLoading = false },
+                                onError = { msg ->
+                                    authLoading = false
+                                    authError = msg
+                                }
+                            )
+                        },
+                        enabled = !authLoading,
+                        modifier = Modifier.testTag("settings_google_signin")
+                    ) {
+                        if (authLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(strings.signInWithGoogle)
+                        }
+                    }
+                }
+                if (!authError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(authError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(strings.localOnlyNotice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            // Language (English / Sorani Kurdish)
+            SettingsCard(title = strings.language) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = preferences.language == lang,
+                            onClick = { onLanguageSelected(lang) },
+                            leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(lang.nativeName) },
+                            modifier = Modifier.testTag("settings_lang_${lang.code}")
+                        )
+                    }
+                }
+            }
+
+            // Search Engine
+            SettingsCard(title = strings.searchEngine) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SearchEngine.entries.forEach { engine ->
+                        val label = if (engine == SearchEngine.KURD_SEARCH) {
+                            "${engine.displayName} (DuckDuckGo)"
+                        } else {
+                            engine.displayName
+                        }
+                        FilterChip(
+                            selected = preferences.searchEngineId == engine.id,
+                            onClick = { onSearchEngineSelected(engine.id) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
+            // Theme Studio Shortcut
+            SettingsCard(title = strings.themeStudio) {
+                Button(onClick = onOpenThemeStudio, modifier = Modifier.testTag("settings_open_theme_studio")) {
+                    Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("${strings.themeStudio}: ${preferences.activeTheme.name}")
+                }
+            }
+
+            // Ad-Free & Built-in Ad Blocker
+            SettingsCard(title = strings.adBlockTitle) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.adBlockDescription, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = preferences.adBlockEnabled,
+                        onCheckedChange = onAdBlockToggled,
+                        modifier = Modifier.testTag("settings_adblock_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(strings.adBlockLimitation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            // Remember Session on Close
+            SettingsCard(title = strings.rememberSessionTitle) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.rememberSessionBody, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = preferences.rememberSessionOnClose,
+                        onCheckedChange = onRememberSessionToggled,
+                        modifier = Modifier.testTag("settings_remember_session_switch")
+                    )
+                }
+            }
+
+            // KURD Mini AI in Search & Guest Memory
+            SettingsCard(title = strings.miniAiSettingsTitle) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.miniAiSettingsBody, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = preferences.miniAiSearchEnabled,
+                        onCheckedChange = onMiniAiToggled,
+                        modifier = Modifier.testTag("settings_mini_ai_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(strings.guestMemoryTitle, style = MaterialTheme.typography.labelLarge)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    strings.guestMemoryBody,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                if (preferences.aiMemories.isEmpty()) {
+                    Text(
+                        strings.noAiMemories,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    preferences.aiMemories.forEach { note ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "• $note",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { onRemoveAiMemory(note) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = strings.delete, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = onClearAiMemories,
+                        modifier = Modifier.testTag("settings_clear_ai_memory_btn")
+                    ) {
+                        Text(strings.clearAiMemory)
+                    }
+                }
+            }
+
+            // Permission Manager
+            SettingsCard(title = strings.permissions) {
+                Text(strings.defaultPermissions, style = MaterialTheme.typography.labelLarge)
+                Spacer(modifier = Modifier.height(6.dp))
+                val defaults = listOf(
+                    SitePermissionType.CAMERA to preferences.defaultCameraPermission,
+                    SitePermissionType.MICROPHONE to preferences.defaultMicPermission,
+                    SitePermissionType.LOCATION to preferences.defaultLocationPermission,
+                    SitePermissionType.NOTIFICATIONS to preferences.defaultNotificationPermission
+                )
+                defaults.forEach { (type, currentDecision) ->
+                    val label = when (type) {
+                        SitePermissionType.CAMERA -> strings.permissionCamera
+                        SitePermissionType.MICROPHONE -> strings.permissionMicrophone
+                        SitePermissionType.LOCATION -> strings.permissionLocation
+                        SitePermissionType.NOTIFICATIONS -> strings.permissionNotifications
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            PermissionDecision.entries.forEach { decision ->
+                                val dLabel = when (decision) {
+                                    PermissionDecision.ALLOW -> strings.permissionAllow
+                                    PermissionDecision.ASK -> strings.permissionAsk
+                                    PermissionDecision.BLOCK -> strings.permissionBlock
+                                }
+                                FilterChip(
+                                    selected = currentDecision == decision,
+                                    onClick = { onDefaultPermissionChanged(type, decision) },
+                                    label = { Text(dLabel, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(strings.sitePermissions, style = MaterialTheme.typography.labelLarge)
+                if (sitePermissions.isEmpty()) {
+                    Text(strings.noSitePermissions, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    sitePermissions.forEach { perm ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(perm.origin, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                Text("${perm.permissionType} • ${perm.decision}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { onRevokeSitePermission(perm.origin, perm.permissionType) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = strings.revoke)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Default Browser
+            SettingsCard(title = strings.defaultBrowser) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (isDefaultBrowser) strings.defaultBrowserConfirmed else strings.defaultBrowserNotSet,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val rm = context.getSystemService(RoleManager::class.java)
+                        if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+                            roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
+                            return@OutlinedButton
+                        }
+                    }
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                    }.onFailure {
+                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                    }
+                }) {
+                    Text(strings.openSystemSettings)
+                }
+            }
+
+            // Privacy Pledge, Version & Setup Wizard
+            SettingsCard(title = strings.privacyNoticeTitle) {
+                Text(strings.aboutLimitations, style = MaterialTheme.typography.bodySmall)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(strings.privateModeLimitation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "${strings.appName} • ${strings.appVersionLabel} ${BuildConfig.VERSION_NAME} (Android 9+)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("settings_app_version")
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(onClick = onRerunSetupWizard) {
+                    Text(strings.runSetupWizard)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(10.dp))
+            content()
+        }
+    }
+}

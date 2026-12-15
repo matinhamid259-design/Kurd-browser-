@@ -1,11 +1,78 @@
-<div align="center">
+# KURD Browser (`kurd-browser`)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Original, ad-free-by-default cross-platform web browser for **Android**, **Windows 10/11**, and **iOS (iPhone)** with custom KURD branding, real platform web engines, tab management, private browsing, Theme Studio, English & Sorani Kurdish (RTL) support, and local-first privacy.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Architecture & Platform Stack
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+We evaluated cross-platform UI frameworks versus platform-native web engines and chose **platform-native web engines with clean modular architecture per platform** so every platform delivers real, reliable browser capabilities:
 
-</div>
+| Platform | UI & Language | Browser Engine | Local Storage | Directory |
+| :--- | :--- | :--- | :--- | :--- |
+| **Android** | Kotlin + Jetpack Compose + Material 3 | Android `WebView` | Room SQLite + DataStore Preferences | `app/` |
+| **Windows 10/11** | C# (.NET 8) + WPF Desktop | Microsoft Edge `WebView2` | Local app profile & JSON/SQLite | `windows/` |
+| **iOS (iPhone)** | Swift + SwiftUI | Apple `WKWebView` (`nonPersistent` for Private) | Local storage / UserDefaults | `ios/` |
+
+### Android Modules (`app/src/main/java/com/example/`)
+- `engine/` — `WebViewRegistry` (real browsing, external app safety, file chooser, desktop/mobile UA, preview capture)
+- `tabs/` — `TabManager` (normal/private separation, tab groups, search, reorder, duplicate, restore, memory suspension)
+- `search/` — `SearchEngine` (DuckDuckGo default + Startpage, Brave, Google, Bing, Wikipedia) & `SearchSuggestionService`
+- `adblock/` — `AdBlockerEngine` (local domain/tracker filter interception via `shouldInterceptRequest`)
+- `storage/` — Room database (`BookmarkEntity`, `HistoryEntity`, `DownloadEntity`, `SitePermissionEntity`, `SavedTabEntity`) & `PreferencesRepository`
+- `downloads/` — `RealDownloadManager` (OkHttp streaming, HTTP `Range` pause/resume, `MediaStore.Downloads`, `FileProvider`)
+- `permissions/` — `BrowserPermissionManager` (per-website & default Allow / Ask / Block policies)
+- `auth/` — `GoogleAuthManager` (optional Google Sign-In via Jetpack Credential Manager + Firebase Auth; local-only data notice)
+- `theme/` & `ui/theme/` — Theme Studio presets (Light, Dark, System, Midnight, Purple), custom accents, wallpapers, toolbar/tab/icon styles
+- `localization/` — English & Sorani Kurdish (`ckb`) with automatic RTL layout
+
+---
+
+## Build & Installation Instructions
+
+### 1. Android (Tested & Compiled in this Project)
+- **Requirements**: JDK 17+, Android SDK (API 36), Gradle Wrapper (`./gradlew`).
+- **Build Debug APK**:
+  ```bash
+  ./gradlew :app:assembleDebug
+  ```
+- **Run Unit & Robolectric Tests**:
+  ```bash
+  ./gradlew :app:testDebugUnitTest
+  ```
+- **Note on Google Sign-In**: Optional Google Sign-In uses `app/google-services.json` and Jetpack Credential Manager. Bookmarks, history, downloads, and themes are stored locally on-device.
+
+### 2. Windows 10 & Windows 11
+- **Requirements**: Windows 10 (1809+) or Windows 11, [.NET 8 SDK](https://dotnet.microsoft.com/download), and Microsoft Edge WebView2 Runtime (pre-installed on Windows 11 and most Windows 10 systems).
+- **Build & Run** (must be built on Windows):
+  ```powershell
+  dotnet build windows/KurdBrowser.csproj -c Release
+  dotnet run --project windows/KurdBrowser.csproj
+  ```
+
+### 3. iPhone (iOS)
+- **Requirements**: macOS with Xcode 15+, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and an Apple ID.
+- **Generate & Open Xcode Project** (must be built on macOS):
+  ```bash
+  cd ios
+  xcodegen generate
+  open KurdBrowser.xcodeproj
+  ```
+- **Signing & Distribution Cost Disclosure**:
+  - Personal device testing with a free Apple ID is **$0**, but apps expire every **7 days** and require re-signing.
+  - Publishing to the Apple App Store, TestFlight, or Ad-Hoc distribution requires an **Apple Developer Program** membership (**$99 USD/year**).
+  - On iOS, all third-party browsers must use WebKit (`WKWebView`) per Apple App Store guidelines (outside EU DMA browser-engine entitlements).
+
+---
+
+## Honest Technical & Privacy Limitations
+
+1. **Multi-Platform Build Environment**: The Android application (`app/`) is compiled and tested in this Linux Android build environment. The Windows (`windows/`) and iOS (`ios/`) projects require Windows/.NET and macOS/Xcode respectively to compile and package executables/IPAs.
+2. **Private Browsing**: Private tabs do not record history, form data, or saved tab state, and closing private tabs clears session cookies/storage (`WKWebsiteDataStore.nonPersistent()` on iOS, separate `UserDataFolder` on Windows WebView2, session cookie & storage clearing on Android WebView). Private mode does **not** hide your IP address or traffic from your ISP, local network, or visited websites (it is not a VPN or Tor).
+3. **Ad-Blocking**: KURD Browser never injects its own ads, pop-ups, or sponsored cards. The built-in host/tracker blocker filters known ad networks locally, though some first-party ads may still appear or certain embedded site widgets may break when blocking is enabled.
+4. **Google Sign-In & Cloud Sync**: Google Sign-In is optional and shows your account profile locally. Cloud sync is **not** enabled; bookmarks, history, themes, and downloads stay on your device.
+
+---
+
+## License
+Licensed under the [MIT License](LICENSE).
