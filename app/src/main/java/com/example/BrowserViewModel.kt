@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.role.RoleManager
 import android.content.Context
@@ -100,7 +101,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val permissionManager = BrowserPermissionManager(repository)
     private val suggestionService = SearchSuggestionService()
     private val kurdSearchService = KurdSearchService()
-    val tabManager = TabManager()
+    val tabManager = TabManager(maxActiveWebViews = computeMaxActiveWebViews(application))
+
+    private fun computeMaxActiveWebViews(application: Application): Int {
+        return runCatching {
+            val am = application.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am == null || am.isLowRamDevice || am.memoryClass <= 128) 3 else 6
+        }.getOrDefault(4)
+    }
 
     val preferencesState: StateFlow<BrowserPreferences?> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -244,7 +252,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _externalAppPrompt.value = PendingExternalAppPrompt(intent, url)
         },
         onFileChooserRequested = { callback, params ->
-            val types = params?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray() ?: arrayOf("*/*")
+            // Release any prior unresolved callback so WebView never locks <input type="file">.
+            _fileChooserRequest.value?.callback?.let { prev ->
+                runCatching { prev.onReceiveValue(null) }
+            }
+            val types = WebViewRegistry.normalizeAcceptTypes(params?.acceptTypes)
             val multiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
             _fileChooserRequest.value = PendingFileChooser(callback, types, multiple)
         },
@@ -997,7 +1009,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun completeFileChooser(uris: Array<Uri>?) {
         val pending = _fileChooserRequest.value ?: return
         _fileChooserRequest.value = null
-        pending.callback.onReceiveValue(uris)
+        runCatching { pending.callback.onReceiveValue(uris) }
     }
 
     fun dismissLongPressLink() {
@@ -1064,8 +1076,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         val app = getApplication<Application>()
-        val missing = needed.filter {
-            app.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        val missing = needed.filter { perm ->
+            runCatching { app.checkSelfPermission(perm) }.getOrDefault(PackageManager.PERMISSION_DENIED) !=
+                PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
             onDecision(true)

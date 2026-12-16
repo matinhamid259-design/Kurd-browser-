@@ -130,7 +130,12 @@ class RealDownloadManager(
             val tempDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "kurd_downloads")
             if (!tempDir.exists()) tempDir.mkdirs()
 
-            val targetFile = entity.filePath?.let { File(it) } ?: uniqueFile(tempDir, entity.fileName)
+            val existingFile = entity.filePath?.let { File(it) }
+            val targetFile = if (existingFile != null && (existingFile.parentFile?.exists() == true || existingFile.parentFile?.mkdirs() == true)) {
+                existingFile
+            } else {
+                uniqueFile(tempDir, entity.fileName)
+            }
             var existingBytes = if (targetFile.exists()) targetFile.length() else 0L
 
             repository.updateDownload(
@@ -175,11 +180,11 @@ class RealDownloadManager(
                     val responseMime = response.header("Content-Type")?.substringBefore(';')?.trim()
                     val effectiveMime = responseMime?.takeIf { it.isNotBlank() } ?: entity.mimeType
 
+                    var downloaded = existingBytes
                     RandomAccessFile(targetFile, "rw").use { raf ->
                         raf.seek(existingBytes)
                         body.byteStream().use { input ->
                             val buffer = ByteArray(16 * 1024)
-                            var downloaded = existingBytes
                             var lastUpdate = System.currentTimeMillis()
                             while (true) {
                                 val read = input.read(buffer)
@@ -202,30 +207,33 @@ class RealDownloadManager(
                                     )
                                 }
                             }
-
-                            val exportedUri = exportToPublicDownloadsIfSupported(targetFile, effectiveMime)
-                            val finalUri = exportedUri ?: FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                targetFile
-                            ).toString()
-
-                            repository.updateDownload(
-                                entity.copy(
-                                    status = DownloadStatus.COMPLETED.name,
-                                    fileName = targetFile.name,
-                                    mimeType = effectiveMime,
-                                    totalBytes = if (totalBytes > 0L) totalBytes else downloaded,
-                                    downloadedBytes = downloaded,
-                                    filePath = targetFile.absolutePath,
-                                    localUri = finalUri,
-                                    errorMessage = null,
-                                    updatedAt = System.currentTimeMillis()
-                                )
-                            )
-                            notifyDownloadCompleted(targetFile.name)
                         }
                     }
+
+                    // Export after RandomAccessFile is closed so all bytes are flushed on Android 9+ filesystems.
+                    val exportedUri = exportToPublicDownloadsIfSupported(targetFile, effectiveMime)
+                    val finalUri = exportedUri ?: runCatching {
+                        FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            targetFile
+                        ).toString()
+                    }.getOrNull()
+
+                    repository.updateDownload(
+                        entity.copy(
+                            status = DownloadStatus.COMPLETED.name,
+                            fileName = targetFile.name,
+                            mimeType = effectiveMime,
+                            totalBytes = if (totalBytes > 0L) totalBytes else downloaded,
+                            downloadedBytes = downloaded,
+                            filePath = targetFile.absolutePath,
+                            localUri = finalUri,
+                            errorMessage = null,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    notifyDownloadCompleted(targetFile.name)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -275,25 +283,31 @@ class RealDownloadManager(
     }
 
     fun openDownloadedFile(download: DownloadEntity): Boolean {
-        return try {
-            val uri: Uri = when {
-                !download.localUri.isNullOrBlank() -> Uri.parse(download.localUri)
-                !download.filePath.isNullOrBlank() -> FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    File(download.filePath)
-                )
-                else -> return false
+        val mime = download.mimeType.ifBlank { "*/*" }
+        val candidates = buildList<Uri> {
+            if (!download.localUri.isNullOrBlank()) {
+                runCatching { Uri.parse(download.localUri) }.getOrNull()?.let { add(it) }
             }
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, download.mimeType)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (!download.filePath.isNullOrBlank()) {
+                val file = File(download.filePath)
+                if (file.exists()) {
+                    runCatching {
+                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    }.getOrNull()?.let { add(it) }
+                }
             }
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
         }
+        for (uri in candidates) {
+            val opened = runCatching {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(intent)
+            }.isSuccess
+            if (opened) return true
+        }
+        return false
     }
 
     private fun uniqueFile(dir: File, name: String): File {
@@ -339,6 +353,8 @@ class RealDownloadManager(
             nm.notify(fileName.hashCode(), notification)
         } catch (_: SecurityException) {
             // User declined POST_NOTIFICATIONS — browsing & downloads continue normally.
+        } catch (_: RuntimeException) {
+            // OEM notification throttling or unavailable notification service on older ROMs.
         }
     }
 

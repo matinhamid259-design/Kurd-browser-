@@ -202,7 +202,12 @@ data class BrowserStrings(
     val kurdSearchWebsitesHeader: String,
     val kurdSearchLiveWeb: String,
     val kurdSearchNativeView: String,
-    val kurdSearchMoreWebsites: String
+    val kurdSearchMoreWebsites: String,
+    val webViewUnavailableTitle: String,
+    val webViewUnavailableBody: String,
+    val webViewUpdateAction: String,
+    val filePickerUnavailable: String,
+    val actionUnavailable: String
 )
 
 val EnglishStrings = BrowserStrings(
@@ -405,7 +410,12 @@ val EnglishStrings = BrowserStrings(
     kurdSearchWebsitesHeader = "Websites",
     kurdSearchLiveWeb = "Live Web",
     kurdSearchNativeView = "Cards",
-    kurdSearchMoreWebsites = "More websites on DuckDuckGo"
+    kurdSearchMoreWebsites = "More websites on DuckDuckGo",
+    webViewUnavailableTitle = "WebView is unavailable",
+    webViewUnavailableBody = "Android System WebView is updating, disabled, or missing on this device. Enable or update it to load websites.",
+    webViewUpdateAction = "Update WebView",
+    filePickerUnavailable = "No file picker app is available on this device",
+    actionUnavailable = "No compatible app found on this device"
 )
 
 val SoraniKurdishStrings = BrowserStrings(
@@ -608,7 +618,12 @@ val SoraniKurdishStrings = BrowserStrings(
     kurdSearchWebsitesHeader = "ماڵپەڕەکان",
     kurdSearchLiveWeb = "وێبی ڕاستەوخۆ",
     kurdSearchNativeView = "کارتەکان",
-    kurdSearchMoreWebsites = "ماڵپەڕی زیاتر لە DuckDuckGo"
+    kurdSearchMoreWebsites = "ماڵپەڕی زیاتر لە DuckDuckGo",
+    webViewUnavailableTitle = "WebView بەردەست نییە",
+    webViewUnavailableBody = "Android System WebView لەسەر ئەم ئامێرە لە نوێکردنەوەدایە، ناچالاکە یان بوونی نییە. بۆ کردنەوەی ماڵپەڕەکان چالاکی بکە یان نوێی بکەرەوە.",
+    webViewUpdateAction = "نوێکردنەوەی WebView",
+    filePickerUnavailable = "هیچ ئەپێکی هەڵبژاردنی فایل لەسەر ئەم ئامێرە بەردەست نییە",
+    actionUnavailable = "هیچ ئەپێکی گونجاو لەسەر ئەم ئامێرە نەدۆزرایەوە"
 )
 
 fun stringsFor(language: AppLanguage): BrowserStrings = when (language) {

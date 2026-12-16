@@ -4,16 +4,19 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcel
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -72,24 +75,28 @@ class WebViewRegistry(
     fun attachHostContext(tabId: String, hostContext: Context) {
         val wv = webViews[tabId] ?: return
         (wv.context as? MutableContextWrapper)?.baseContext = hostContext
-        wv.onResume()
-        wv.resumeTimers()
+        runCatching {
+            wv.onResume()
+            wv.resumeTimers()
+        }
     }
 
     fun detachHostContext(tabId: String) {
         val wv = webViews[tabId] ?: return
-        wv.onPause()
+        runCatching { wv.onPause() }
         (wv.context as? MutableContextWrapper)?.baseContext = appContext
     }
 
     fun pauseTab(tabId: String) {
-        webViews[tabId]?.onPause()
+        webViews[tabId]?.let { runCatching { it.onPause() } }
     }
 
     fun resumeTab(tabId: String) {
         webViews[tabId]?.let {
-            it.onResume()
-            it.resumeTimers()
+            runCatching {
+                it.onResume()
+                it.resumeTimers()
+            }
         }
     }
 
@@ -99,15 +106,15 @@ class WebViewRegistry(
         isPrivate: Boolean,
         desktopMode: Boolean,
         hostContext: Context = appContext
-    ): WebView {
+    ): WebView? {
         webViews[tabId]?.let { existing ->
             (existing.context as? MutableContextWrapper)?.baseContext = hostContext
             applyDesktopMode(existing, desktopMode)
             return existing
         }
 
-        val contextWrapper = MutableContextWrapper(hostContext)
-        val webView = WebView(contextWrapper).apply {
+        val rawWebView = createWebViewSafely(hostContext, appContext) ?: return null
+        val webView = rawWebView.apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -272,15 +279,19 @@ class WebViewRegistry(
                     }
                     if (types.isEmpty()) {
                         val protectedMedia = request.resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)
-                        if (protectedMedia && !isPrivate) {
-                            request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
-                        } else {
-                            request.deny()
+                        runCatching {
+                            if (protectedMedia && !isPrivate) {
+                                request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                            } else {
+                                request.deny()
+                            }
                         }
                         return
                     }
                     onSitePermissionRequested(origin, types) { granted ->
-                        if (granted) request.grant(request.resources) else request.deny()
+                        runCatching {
+                            if (granted) request.grant(request.resources) else request.deny()
+                        }
                     }
                 }
 
@@ -290,7 +301,7 @@ class WebViewRegistry(
                 ) {
                     if (callback == null) return
                     onSitePermissionRequested(origin.orEmpty(), listOf(SitePermissionType.LOCATION)) { granted ->
-                        callback.invoke(origin, granted, false)
+                        runCatching { callback.invoke(origin, granted, false) }
                     }
                 }
 
@@ -324,7 +335,7 @@ class WebViewRegistry(
     fun loadUrl(tabId: String, url: String, isPrivate: Boolean, desktopMode: Boolean) {
         if (url == UrlResolver.HOME_URL || UrlResolver.isKurdSearchUrl(url)) return
         runCatching { Uri.parse(url).host }.getOrNull()?.let { tabHosts[tabId] = it }
-        val webView = getOrCreateWebView(tabId, isPrivate, desktopMode)
+        val webView = getOrCreateWebView(tabId, isPrivate, desktopMode) ?: return
         val alreadyLoaded = webView.url == url || lastRequestedUrls[tabId] == url
         if (!alreadyLoaded) {
             lastRequestedUrls[tabId] = url
@@ -421,7 +432,7 @@ class WebViewRegistry(
             canvas.scale(scale, scale)
             wv.draw(canvas)
             bitmap
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -538,6 +549,68 @@ class WebViewRegistry(
                 @Suppress("DEPRECATION")
                 WebViewDatabase.getInstance(appContext).clearFormData()
             }
+        }
+    }
+
+    companion object {
+        private const val TAG = "KurdWebView"
+
+        /**
+         * Creates a WebView safely across Android 9+ OEM ROMs where a wrapped Activity context
+         * can throw Resources.NotFoundException on first launch, or where Android System WebView
+         * is updating, disabled, or missing.
+         */
+        fun createWebViewSafely(
+            hostContext: Context,
+            fallbackAppContext: Context = hostContext.applicationContext
+        ): WebView? {
+            val attempts = listOf<() -> Context>(
+                { MutableContextWrapper(hostContext) },
+                { MutableContextWrapper(hostContext.createConfigurationContext(Configuration())) },
+                { MutableContextWrapper(fallbackAppContext) }
+            )
+            for (provider in attempts) {
+                try {
+                    return WebView(provider())
+                } catch (t: Throwable) {
+                    Log.w(TAG, "WebView creation failed (${t.javaClass.simpleName}): ${t.message}")
+                }
+            }
+            return null
+        }
+
+        /**
+         * Normalizes WebChromeClient.FileChooserParams.acceptTypes for Android 9+ DocumentsUI,
+         * which rejects empty MIME arrays and ignores raw dot-extensions such as ".pdf".
+         */
+        fun normalizeAcceptTypes(
+            rawTypes: Array<String>?,
+            extensionToMime: (String) -> String? = { ext ->
+                runCatching { MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }.getOrNull()
+            }
+        ): Array<String> {
+            if (rawTypes.isNullOrEmpty()) return arrayOf("*/*")
+            val resolved = LinkedHashSet<String>()
+            for (entry in rawTypes) {
+                for (token in entry.split(',')) {
+                    val clean = token.trim().lowercase()
+                    if (clean.isEmpty()) continue
+                    when {
+                        clean == "*/*" -> return arrayOf("*/*")
+                        clean.contains('/') -> resolved.add(clean)
+                        clean.startsWith('.') && clean.length > 1 -> {
+                            val mime = extensionToMime(clean.substring(1))
+                            if (!mime.isNullOrBlank()) {
+                                resolved.add(mime)
+                            } else {
+                                return arrayOf("*/*")
+                            }
+                        }
+                        else -> return arrayOf("*/*")
+                    }
+                }
+            }
+            return if (resolved.isEmpty()) arrayOf("*/*") else resolved.toTypedArray()
         }
     }
 }

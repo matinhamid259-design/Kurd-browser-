@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
+import com.example.localization.stringsFor
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.DownloadsScreen
@@ -162,12 +163,21 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
 
     LaunchedEffect(fileChooserRequest) {
         val req = fileChooserRequest ?: return@LaunchedEffect
-        fileChooserLauncher.launch(req.acceptTypes)
+        runCatching {
+            fileChooserLauncher.launch(req.acceptTypes)
+        }.onFailure {
+            viewModel.completeFileChooser(null)
+            viewModel.showToast(stringsFor(preferences.language).filePickerUnavailable)
+        }
     }
 
     LaunchedEffect(runtimePermissions) {
         if (runtimePermissions.isNotEmpty()) {
-            runtimePermissionLauncher.launch(runtimePermissions.toTypedArray())
+            runCatching {
+                runtimePermissionLauncher.launch(runtimePermissions.toTypedArray())
+            }.onFailure {
+                viewModel.resolveRuntimePermissions(false)
+            }
         }
     }
 
@@ -338,7 +348,8 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             onRefreshDefaultBrowser = viewModel::refreshDefaultBrowserStatus,
                             onRerunSetupWizard = { viewModel.setSetupCompleted(false) },
                             onExportBackup = viewModel::exportBackupToUri,
-                            onImportBackup = viewModel::importBackupFromUri
+                            onImportBackup = viewModel::importBackupFromUri,
+                            onShowToast = viewModel::showToast
                         )
                     }
                 }

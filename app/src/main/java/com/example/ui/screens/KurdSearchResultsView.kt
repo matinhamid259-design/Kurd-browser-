@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -67,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,11 +82,13 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.ai.KurdMiniAiState
+import com.example.engine.WebViewRegistry
 import com.example.localization.LocalBrowserStrings
 import com.example.search.KurdImageResult
 import com.example.search.KurdNewsResult
@@ -1251,82 +1255,136 @@ private fun LiveWebSearchView(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalBrowserStrings.current
     val targetUrl = remember(query) {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         "https://duckduckgo.com/?q=$encoded&ia=web"
     }
-    var lastLoadedUrl by remember { mutableStateOf("") }
-    var isLoading by remember(query) { mutableStateOf(true) }
+    var retryNonce by remember { mutableStateOf(0) }
+    var webViewUnavailable by remember(retryNonce) { mutableStateOf(false) }
+    var lastLoadedUrl by remember(retryNonce) { mutableStateOf("") }
+    var isLoading by remember(query, retryNonce) { mutableStateOf(true) }
 
     Box(modifier = modifier) {
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = !isPrivate
-                        loadWithOverviewMode = true
-                        useWideViewPort = true
-                        allowFileAccess = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        mediaPlaybackRequiresUserGesture = true
-                    }
-                    runCatching {
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, !isPrivate)
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val req = request ?: return false
-                            if (!req.isForMainFrame) return false
-                            val raw = req.url?.toString() ?: return false
-                            val scheme = req.url?.scheme?.lowercase() ?: return false
-                            if (scheme != "http" && scheme != "https") return false
-                            val host = req.url?.host?.lowercase().orEmpty()
-                            val isDdg = host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
-                            if (isDdg && raw.contains("uddg=")) {
-                                onOpenUrl(KurdSearchService.unwrapDuckDuckGoRedirect(raw))
-                                return true
-                            }
-                            if (!isDdg) {
-                                onOpenUrl(raw)
-                                return true
-                            }
-                            return false
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            isLoading = false
-                        }
-                    }
-                }
-            },
-            update = { webView ->
-                if (lastLoadedUrl != targetUrl) {
-                    lastLoadedUrl = targetUrl
-                    isLoading = true
-                    webView.loadUrl(targetUrl)
-                }
-            },
-            onRelease = { webView ->
-                runCatching {
-                    webView.stopLoading()
-                    webView.destroy()
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-        if (isLoading) {
-            LinearProgressIndicator(
+        if (webViewUnavailable) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-            )
+                    .align(Alignment.Center)
+                    .widthIn(max = 340.dp)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = strings.webViewUnavailableTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = strings.webViewUnavailableBody,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(onClick = { retryNonce++ }) {
+                    Text(strings.retry)
+                }
+            }
+        } else {
+            key(retryNonce) {
+                AndroidView(
+                    factory = { ctx ->
+                        val container = android.widget.FrameLayout(ctx)
+                        val webView = WebViewRegistry.createWebViewSafely(ctx)
+                        if (webView == null) {
+                            isLoading = false
+                            webViewUnavailable = true
+                            return@AndroidView container
+                        }
+                        webView.apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = !isPrivate
+                                loadWithOverviewMode = true
+                                useWideViewPort = true
+                                allowFileAccess = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                mediaPlaybackRequiresUserGesture = true
+                            }
+                            runCatching {
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, !isPrivate)
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val req = request ?: return false
+                                    if (!req.isForMainFrame) return false
+                                    val raw = req.url?.toString() ?: return false
+                                    val scheme = req.url?.scheme?.lowercase() ?: return false
+                                    if (scheme != "http" && scheme != "https") return false
+                                    val host = req.url?.host?.lowercase().orEmpty()
+                                    val isDdg = host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
+                                    if (isDdg && raw.contains("uddg=")) {
+                                        onOpenUrl(KurdSearchService.unwrapDuckDuckGoRedirect(raw))
+                                        return true
+                                    }
+                                    if (!isDdg) {
+                                        onOpenUrl(raw)
+                                        return true
+                                    }
+                                    return false
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    isLoading = false
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    isLoading = false
+                                    webViewUnavailable = true
+                                    (view?.parent as? ViewGroup)?.removeView(view)
+                                    runCatching { view?.destroy() }
+                                    return true
+                                }
+                            }
+                        }
+                        container.addView(webView)
+                        container
+                    },
+                    update = { container ->
+                        val webView = container.getChildAt(0) as? WebView ?: return@AndroidView
+                        if (lastLoadedUrl != targetUrl) {
+                            lastLoadedUrl = targetUrl
+                            isLoading = true
+                            runCatching { webView.loadUrl(targetUrl) }
+                        }
+                    },
+                    onRelease = { container ->
+                        val webView = container.getChildAt(0) as? WebView
+                        container.removeAllViews()
+                        runCatching {
+                            webView?.stopLoading()
+                            webView?.destroy()
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (isLoading) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                )
+            }
         }
     }
 }

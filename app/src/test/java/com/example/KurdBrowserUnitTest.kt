@@ -2,6 +2,7 @@ package com.example
 
 import com.example.adblock.AdBlockerEngine
 import com.example.ai.KurdMiniAiService
+import com.example.engine.WebViewRegistry
 import com.example.localization.AppLanguage
 import com.example.localization.stringsFor
 import com.example.search.KurdSearchService
@@ -11,6 +12,7 @@ import com.example.search.UrlResolver
 import com.example.storage.SavedTabEntity
 import com.example.tabs.ClosedTabRecord
 import com.example.tabs.TabManager
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -197,5 +199,24 @@ class KurdBrowserUnitTest {
         val parsed = KurdSearchService.parseRssNewsXml(googleNewsRss, "Google News")
         assertEquals(1, parsed.size)
         assertEquals("Example News", parsed.first().source)
+    }
+
+    @Test
+    fun `file chooser accept types normalize empty arrays and dot extensions for Android 9+`() {
+        val lookup = mapOf("pdf" to "application/pdf", "png" to "image/png")
+        assertArrayEquals(arrayOf("*/*"), WebViewRegistry.normalizeAcceptTypes(null) { lookup[it] })
+        assertArrayEquals(arrayOf("*/*"), WebViewRegistry.normalizeAcceptTypes(arrayOf("")) { lookup[it] })
+        assertArrayEquals(
+            arrayOf("image/jpeg", "application/pdf", "image/png"),
+            WebViewRegistry.normalizeAcceptTypes(arrayOf("image/jpeg", ".pdf, .PNG")) { lookup[it] }
+        )
+        assertArrayEquals(
+            arrayOf("*/*"),
+            WebViewRegistry.normalizeAcceptTypes(arrayOf(".unknownext")) { lookup[it] }
+        )
+        assertArrayEquals(
+            arrayOf("*/*"),
+            WebViewRegistry.normalizeAcceptTypes(arrayOf("image/*", "*/*")) { lookup[it] }
+        )
     }
 }

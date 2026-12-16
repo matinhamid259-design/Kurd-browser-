@@ -107,7 +107,8 @@ fun SettingsScreen(
     onRefreshDefaultBrowser: () -> Unit,
     onRerunSetupWizard: () -> Unit,
     onExportBackup: (Uri) -> Unit,
-    onImportBackup: (Uri) -> Unit
+    onImportBackup: (Uri) -> Unit,
+    onShowToast: (String) -> Unit = {}
 ) {
     BackHandler { onBack() }
     val strings = LocalBrowserStrings.current
@@ -311,7 +312,13 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { exportBackupLauncher.launch("kurd-browser-backup.json") },
+                        onClick = {
+                            runCatching {
+                                exportBackupLauncher.launch("kurd-browser-backup.json")
+                            }.onFailure {
+                                onShowToast(strings.filePickerUnavailable)
+                            }
+                        },
                         modifier = Modifier.testTag("settings_export_backup_btn")
                     ) {
                         Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -319,7 +326,13 @@ fun SettingsScreen(
                         Text(strings.backupExport)
                     }
                     OutlinedButton(
-                        onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        onClick = {
+                            runCatching {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            }.onFailure {
+                                onShowToast(strings.filePickerUnavailable)
+                            }
+                        },
                         modifier = Modifier.testTag("settings_import_backup_btn")
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -465,16 +478,22 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(onClick = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val rm = context.getSystemService(RoleManager::class.java)
+                        val rm = runCatching { context.getSystemService(RoleManager::class.java) }.getOrNull()
                         if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
-                            roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
-                            return@OutlinedButton
+                            val launched = runCatching {
+                                roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
+                            }.isSuccess
+                            if (launched) return@OutlinedButton
                         }
                     }
                     runCatching {
                         context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
                     }.onFailure {
-                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        }.onFailure {
+                            onShowToast(strings.actionUnavailable)
+                        }
                     }
                 }) {
                     Text(strings.openSystemSettings)

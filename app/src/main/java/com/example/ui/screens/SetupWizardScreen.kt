@@ -234,7 +234,11 @@ fun SetupWizardScreen(
                             declinedNote = strings.setupNotificationDeniedNote,
                             onRequestPermission = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    runCatching {
+                                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }.onFailure {
+                                        notificationDeclined = true
+                                    }
                                 } else {
                                     notificationGranted = true
                                 }
@@ -249,16 +253,20 @@ fun SetupWizardScreen(
                             buttonLabel = strings.openSystemSettings,
                             onOpenSettings = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    val rm = context.getSystemService(RoleManager::class.java)
+                                    val rm = runCatching { context.getSystemService(RoleManager::class.java) }.getOrNull()
                                     if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
-                                        roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
-                                        return@WizardDefaultBrowserStep
+                                        val launched = runCatching {
+                                            roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
+                                        }.isSuccess
+                                        if (launched) return@WizardDefaultBrowserStep
                                     }
                                 }
                                 runCatching {
                                     context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
                                 }.onFailure {
-                                    context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                                    }
                                 }
                             }
                         )

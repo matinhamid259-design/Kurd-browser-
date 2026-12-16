@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -64,6 +66,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,6 +90,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -467,7 +471,11 @@ fun BrowserScreen(
                                             putExtra(Intent.EXTRA_SUBJECT, activeTab.title)
                                             putExtra(Intent.EXTRA_TEXT, activeTab.url)
                                         }
-                                        context.startActivity(Intent.createChooser(shareIntent, strings.share))
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(shareIntent, strings.share))
+                                        }.onFailure {
+                                            onShowToast(strings.actionUnavailable)
+                                        }
                                     }
                                 )
                             }
@@ -702,37 +710,74 @@ fun BrowserScreen(
                         }
                         else -> {
                             key(activeTab.id) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        android.widget.FrameLayout(ctx)
-                                    },
-                                    update = { container ->
-                                        val wv = webViewRegistry.getOrCreateWebView(
-                                            tabId = activeTab.id,
-                                            isPrivate = activeTab.isPrivate,
-                                            desktopMode = activeTab.desktopMode,
-                                            hostContext = container.context
-                                        )
-                                        if (wv.parent !== container) {
-                                            (wv.parent as? ViewGroup)?.removeView(wv)
+                                var webViewRetryNonce by remember { mutableStateOf(0) }
+                                val initialWebView = remember(activeTab.id, activeTab.isPrivate, webViewRetryNonce) {
+                                    webViewRegistry.getOrCreateWebView(
+                                        tabId = activeTab.id,
+                                        isPrivate = activeTab.isPrivate,
+                                        desktopMode = activeTab.desktopMode,
+                                        hostContext = context
+                                    )
+                                }
+                                if (initialWebView == null) {
+                                    WebViewUnavailableView(
+                                        title = strings.webViewUnavailableTitle,
+                                        body = strings.webViewUnavailableBody,
+                                        retryLabel = strings.retry,
+                                        updateLabel = strings.webViewUpdateAction,
+                                        onRetry = { webViewRetryNonce++ },
+                                        onUpdateWebView = {
+                                            val marketIntent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("market://details?id=com.google.android.webview")
+                                            )
+                                            val playWebIntent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.webview")
+                                            )
+                                            runCatching { context.startActivity(marketIntent) }
+                                                .onFailure {
+                                                    runCatching { context.startActivity(playWebIntent) }
+                                                        .onFailure { onShowToast(strings.actionUnavailable) }
+                                                }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            android.widget.FrameLayout(ctx)
+                                        },
+                                        update = { container ->
+                                            val wv = webViewRegistry.getOrCreateWebView(
+                                                tabId = activeTab.id,
+                                                isPrivate = activeTab.isPrivate,
+                                                desktopMode = activeTab.desktopMode,
+                                                hostContext = container.context
+                                            ) ?: return@AndroidView
+                                            if (wv.parent !== container) {
+                                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                                container.removeAllViews()
+                                                container.addView(wv)
+                                                runCatching {
+                                                    wv.onResume()
+                                                    wv.resumeTimers()
+                                                }
+                                            }
+                                            webViewRegistry.ensureUrlLoaded(
+                                                tabId = activeTab.id,
+                                                url = activeTab.url,
+                                                isPrivate = activeTab.isPrivate,
+                                                webView = wv
+                                            )
+                                        },
+                                        onRelease = { container ->
                                             container.removeAllViews()
-                                            container.addView(wv)
-                                            wv.onResume()
-                                            wv.resumeTimers()
-                                        }
-                                        webViewRegistry.ensureUrlLoaded(
-                                            tabId = activeTab.id,
-                                            url = activeTab.url,
-                                            isPrivate = activeTab.isPrivate,
-                                            webView = wv
-                                        )
-                                    },
-                                    onRelease = { container ->
-                                        container.removeAllViews()
-                                        webViewRegistry.detachHostContext(activeTab.id)
-                                    },
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                            webViewRegistry.detachHostContext(activeTab.id)
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
                     }
@@ -812,10 +857,13 @@ fun BrowserScreen(
                         onOpenNewTab(action.url, true, true)
                     }) { Text(strings.openInPrivateTab) }
                     TextButton(onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("url", action.url))
+                        val copied = runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("url", action.url))
+                            cm != null
+                        }.getOrDefault(false)
                         onDismissLongPressLink()
-                        onShowToast(strings.linkCopied)
+                        onShowToast(if (copied) strings.linkCopied else strings.actionUnavailable)
                     }) { Text(strings.copyLink) }
                     TextButton(onClick = {
                         onDismissLongPressLink()
@@ -885,5 +933,63 @@ fun BrowserScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun WebViewUnavailableView(
+    title: String,
+    body: String,
+    retryLabel: String,
+    updateLabel: String,
+    onRetry: () -> Unit,
+    onUpdateWebView: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 360.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Public,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(48.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(
+                    onClick = onUpdateWebView,
+                    modifier = Modifier.testTag("webview_update_btn")
+                ) {
+                    Text(updateLabel)
+                }
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("webview_retry_btn")
+                ) {
+                    Text(retryLabel)
+                }
+            }
+        }
     }
 }
