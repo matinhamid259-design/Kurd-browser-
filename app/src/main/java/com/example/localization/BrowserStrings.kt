@@ -191,7 +191,18 @@ data class BrowserStrings(
     val guestMemoryTitle: String,
     val guestMemoryBody: String,
     val clearAiMemory: String,
-    val noAiMemories: String
+    val noAiMemories: String,
+    val backupExport: String,
+    val backupImport: String,
+    val backupExported: String,
+    val backupImported: String,
+    val backupFailed: String,
+    val backupNote: String,
+    val skipSetup: String,
+    val kurdSearchWebsitesHeader: String,
+    val kurdSearchLiveWeb: String,
+    val kurdSearchNativeView: String,
+    val kurdSearchMoreWebsites: String
 )
 
 val EnglishStrings = BrowserStrings(
@@ -383,7 +394,18 @@ val EnglishStrings = BrowserStrings(
     guestMemoryTitle = "Guest & AI Memory",
     guestMemoryBody = "Your tabs, bookmarks, history, themes, and AI notes are remembered locally on this device even in Guest mode without signing in.",
     clearAiMemory = "Clear Saved AI Notes",
-    noAiMemories = "No saved AI notes yet. Search \"remember ...\" or tap Remember on any answer."
+    noAiMemories = "No saved AI notes yet. Search \"remember ...\" or tap Remember on any answer.",
+    backupExport = "Export Backup",
+    backupImport = "Import Backup",
+    backupExported = "Backup saved",
+    backupImported = "Backup restored",
+    backupFailed = "Could not read or save backup file",
+    backupNote = "Save a copy of your settings, tabs, bookmarks, themes, and AI notes so you can restore them after reinstalling or switching phones.",
+    skipSetup = "Skip",
+    kurdSearchWebsitesHeader = "Websites",
+    kurdSearchLiveWeb = "Live Web",
+    kurdSearchNativeView = "Cards",
+    kurdSearchMoreWebsites = "More websites on DuckDuckGo"
 )
 
 val SoraniKurdishStrings = BrowserStrings(
@@ -575,7 +597,18 @@ val SoraniKurdishStrings = BrowserStrings(
     guestMemoryTitle = "بیرگەی میوان و ژیریی دەستکرد",
     guestMemoryBody = "تابەکان، دڵخوازەکان، مێژوو، ڕووکارەکان و تێبینییەکانی ژیریی دەستکرد تەنانەت وەک میوان و بێ چوونەژوورەوە لەسەر ئامێرەکەت دەپارێزرێن.",
     clearAiMemory = "سڕینەوەی تێبینییە پاشەکەوتکراوەکان",
-    noAiMemories = "هێشتا هیچ تێبینییەک پاشەکەوت نەکراوە. بە \"remember ...\" بگەڕێ یان لەبیرم بێت دابگرە."
+    noAiMemories = "هێشتا هیچ تێبینییەک پاشەکەوت نەکراوە. بە \"remember ...\" بگەڕێ یان لەبیرم بێت دابگرە.",
+    backupExport = "هەناردەکردنی پاڵپشت",
+    backupImport = "هاوردەکردنی پاڵپشت",
+    backupExported = "پاڵپشت پاشەکەوتکرا",
+    backupImported = "پاڵپشت گەڕێنرایەوە",
+    backupFailed = "نەتوانرا فایلی پاڵپشت پاشەکەوت یان بخوێنرێتەوە",
+    backupNote = "کۆپییەک لە ڕێکخستنەکان، تابەکان، دڵخوازەکان، ڕووکارەکان و تێبینییەکانی ژیریی دەستکرد پاشەکەوت بکە بۆ ئەوەی تەنانەت دوای سڕینەوەی ئەپ یان گۆڕینی مۆبایل بیانگەڕێنیتەوە.",
+    skipSetup = "تێپەڕاندن",
+    kurdSearchWebsitesHeader = "ماڵپەڕەکان",
+    kurdSearchLiveWeb = "وێبی ڕاستەوخۆ",
+    kurdSearchNativeView = "کارتەکان",
+    kurdSearchMoreWebsites = "ماڵپەڕی زیاتر لە DuckDuckGo"
 )
 
 fun stringsFor(language: AppLanguage): BrowserStrings = when (language) {

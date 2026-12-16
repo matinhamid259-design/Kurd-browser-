@@ -19,6 +19,8 @@ class BrowserRepository(private val db: KurdBrowserDatabase) {
 
     fun observeIsBookmarked(url: String): Flow<Boolean> = bookmarkDao.observeIsBookmarked(url)
 
+    suspend fun getAllBookmarksSnapshot(): List<BookmarkEntity> = bookmarkDao.getAllBookmarks()
+
     suspend fun addOrUpdateBookmark(title: String, url: String, folderName: String, faviconUrl: String?) {
         val existing = bookmarkDao.getByUrl(url)
         if (existing != null) {
@@ -50,7 +52,7 @@ class BrowserRepository(private val db: KurdBrowserDatabase) {
     suspend fun deleteBookmarkByUrl(url: String) = bookmarkDao.deleteByUrl(url)
 
     suspend fun recordHistoryVisit(title: String, url: String, faviconUrl: String?) {
-        if (url.isBlank() || url.startsWith("kurd://") || url.startsWith("about:")) return
+        if (url.isBlank() || url == "kurd://home" || url.startsWith("about:")) return
         historyDao.insert(
             HistoryEntity(
                 title = title.ifBlank { url },

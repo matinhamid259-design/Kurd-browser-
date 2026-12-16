@@ -20,6 +20,7 @@ import com.example.downloads.RealDownloadManager
 import com.example.engine.LinkContextAction
 import com.example.engine.WebViewRegistry
 import com.example.localization.AppLanguage
+import com.example.localization.stringsFor
 import com.example.permissions.BrowserPermissionManager
 import com.example.permissions.PendingSitePermissionPrompt
 import com.example.search.KurdNewsResult
@@ -31,6 +32,8 @@ import com.example.search.SearchSuggestionService
 import com.example.search.UrlResolver
 import com.example.ui.screens.KurdSearchUiState
 import com.example.storage.BookmarkEntity
+import com.example.storage.BrowserBackupManager
+import com.example.storage.BrowserBackupPayload
 import com.example.storage.BrowserPreferences
 import com.example.storage.BrowserRepository
 import com.example.storage.DownloadEntity
@@ -38,11 +41,13 @@ import com.example.storage.HistoryEntity
 import com.example.storage.KurdBrowserDatabase
 import com.example.storage.PermissionDecision
 import com.example.storage.PreferencesRepository
+import com.example.storage.SessionBackupStore
 import com.example.storage.SitePermissionEntity
 import com.example.storage.SitePermissionType
 import com.example.tabs.TabManager
 import com.example.tabs.TabManagerState
 import com.example.theme.BrowserThemeConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -86,6 +91,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val db = KurdBrowserDatabase.getInstance(application)
     private val repository = BrowserRepository(db)
     private val prefsRepo = PreferencesRepository(application)
+    private val syncStore = SessionBackupStore(application)
+    @Volatile
+    private var isSessionRestored = false
+    private val _isSessionReady = MutableStateFlow(false)
+    val isInitialized: StateFlow<Boolean> = _isSessionReady.asStateFlow()
     val downloadManager = RealDownloadManager(application, repository)
     val permissionManager = BrowserPermissionManager(repository)
     private val suggestionService = SearchSuggestionService()
@@ -198,9 +208,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     faviconUrl = faviconUrl ?: it.faviconUrl
                 )
             }
-            if (currentTab != null && !currentTab.isPrivate && currentPrefs.recordHistory) {
+            if (currentTab != null && !currentTab.isPrivate) {
                 viewModelScope.launch {
-                    repository.recordHistoryVisit(resolvedTitle, url, faviconUrl)
+                    if (currentPrefs.recordHistory) {
+                        repository.recordHistoryVisit(resolvedTitle, url, faviconUrl)
+                    }
                     persistNormalTabs()
                 }
             }
@@ -212,6 +224,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         },
         onTitleReceived = { tabId, title ->
             tabManager.updateTab(tabId) { it.copy(title = title) }
+            if (tabState.value.normalTabs.any { it.id == tabId }) {
+                viewModelScope.launch { persistNormalTabs() }
+            }
         },
         onIconReceived = { tabId, icon ->
             if (icon != null) {
@@ -264,10 +279,57 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            val prefs = prefsRepo.preferencesFlow.first()
+            var prefs = prefsRepo.preferencesFlow.first()
+            val syncPrefs = syncStore.loadPrefsSnapshot()
+            var needsRestore = false
+            if (syncPrefs != null) {
+                var merged = prefs
+                if (syncPrefs.setupCompleted && !prefs.setupCompleted) {
+                    merged = merged.copy(
+                        setupCompleted = true,
+                        language = syncPrefs.language,
+                        searchEngineId = syncPrefs.searchEngineId,
+                        adBlockEnabled = syncPrefs.adBlockEnabled,
+                        recordHistory = syncPrefs.recordHistory,
+                        rememberSessionOnClose = syncPrefs.rememberSessionOnClose,
+                        miniAiSearchEnabled = syncPrefs.miniAiSearchEnabled,
+                        activeThemeId = syncPrefs.activeThemeId
+                    )
+                    needsRestore = true
+                }
+                if (merged.aiMemories.isEmpty() && syncPrefs.aiMemories.isNotEmpty()) {
+                    merged = merged.copy(aiMemories = syncPrefs.aiMemories)
+                    needsRestore = true
+                }
+                val syncClosed = syncStore.loadClosedTabs()
+                if (merged.savedClosedTabs.isEmpty() && syncClosed.isNotEmpty()) {
+                    merged = merged.copy(savedClosedTabs = syncClosed)
+                    needsRestore = true
+                }
+                if (needsRestore) {
+                    withContext(NonCancellable) {
+                        prefsRepo.restoreAllPreferences(merged)
+                    }
+                    prefs = merged
+                }
+            }
+
             if (prefs.rememberSessionOnClose) {
-                val saved = repository.getSavedTabs()
-                tabManager.restoreNormalTabs(saved, prefs.savedClosedTabs)
+                val dbTabs = repository.getSavedTabs()
+                val syncTabs = syncStore.loadSavedTabs()
+                val dbHasRealTab = dbTabs.any { it.url != UrlResolver.HOME_URL }
+                val syncHasRealTab = syncTabs.any { it.url != UrlResolver.HOME_URL }
+                val chosenTabs = when {
+                    dbHasRealTab -> dbTabs
+                    syncHasRealTab -> syncTabs
+                    dbTabs.isNotEmpty() -> dbTabs
+                    else -> syncTabs
+                }
+                val chosenClosed = prefs.savedClosedTabs.ifEmpty { syncStore.loadClosedTabs() }
+                tabManager.restoreNormalTabs(chosenTabs, chosenClosed)
+                if (!dbHasRealTab && syncHasRealTab) {
+                    repository.replaceSavedTabs(chosenTabs)
+                }
                 val active = tabState.value.activeTab
                 if (active != null && active.isKurdSearch) {
                     val q = UrlResolver.extractKurdSearchQuery(active.url)
@@ -277,14 +339,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             } else {
                 repository.replaceSavedTabs(emptyList())
+                syncStore.saveTabsSync(emptyList(), emptyList())
+            }
+
+            webViewRegistry.pruneTabStates(tabState.value.normalTabs.map { it.id }.toSet())
+            isSessionRestored = true
+            if (needsRestore) {
+                preferencesState.first { it != null && it.setupCompleted == prefs.setupCompleted }
+            }
+            _isSessionReady.value = true
+            syncStore.savePrefsSync(prefs)
+
+            prefsRepo.preferencesFlow.collect { latest ->
+                syncStore.savePrefsSync(latest)
             }
         }
         refreshDefaultBrowserStatus()
         refreshFootballNews()
     }
 
+    fun saveSessionSnapshotSync() {
+        webViewRegistry.flushCookies()
+        if (!isSessionRestored) return
+        if (currentPrefs.rememberSessionOnClose) {
+            webViewRegistry.saveAllNormalTabStates()
+            syncStore.saveTabsSync(
+                tabManager.exportNormalTabsForPersistence(),
+                tabState.value.closedTabs
+            )
+        } else {
+            syncStore.saveTabsSync(emptyList(), emptyList())
+        }
+        preferencesState.value?.let { syncStore.savePrefsSync(it) }
+    }
+
     fun saveSessionSnapshot() {
         webViewRegistry.flushCookies()
+        if (!isSessionRestored) return
         viewModelScope.launch {
             withContext(NonCancellable) {
                 persistNormalTabs()
@@ -365,6 +456,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 webViewRegistry.loadUrl(active.id, targetUrl, active.isPrivate, active.desktopMode)
+                if (!active.isPrivate) {
+                    viewModelScope.launch { persistNormalTabs() }
+                }
             }
         }
     }
@@ -380,7 +474,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!active.isKurdSearch) return
         val query = UrlResolver.extractKurdSearchQuery(active.url)
         val currentTab = _kurdSearchStates.value[active.id]?.activeTab ?: KurdSearchTab.ALL
-        if (currentTab == KurdSearchTab.ALL || currentTab == KurdSearchTab.TOPICS) {
+        if (currentTab == KurdSearchTab.ALL || currentTab == KurdSearchTab.WEB || currentTab == KurdSearchTab.TOPICS) {
             executeKurdSearch(active.id, query, active.isPrivate)
         } else {
             loadSearchCategory(active.id, query, currentTab, forceRefresh = true)
@@ -599,6 +693,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (_kurdSearchStates.value[active.id]?.query != query) {
                     executeKurdSearch(active.id, query, active.isPrivate)
                 }
+                if (!active.isPrivate) {
+                    viewModelScope.launch { persistNormalTabs() }
+                }
             } else {
                 goHome()
             }
@@ -798,7 +895,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // Preferences & Theme Studio
-    fun setSetupCompleted(completed: Boolean) = viewModelScope.launch { prefsRepo.setSetupCompleted(completed) }
+    fun setSetupCompleted(completed: Boolean) {
+        syncStore.saveSetupCompletedSync(completed)
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                prefsRepo.setSetupCompleted(completed)
+            }
+        }
+    }
     fun setLanguage(language: AppLanguage) = viewModelScope.launch { prefsRepo.setLanguage(language) }
     fun setSearchEngine(id: String) = viewModelScope.launch { prefsRepo.setSearchEngine(id) }
     fun setAdBlockEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAdBlockEnabled(enabled) }
@@ -808,9 +912,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             prefsRepo.setRememberSessionOnClose(enabled)
             if (enabled) {
-                repository.replaceSavedTabs(tabManager.exportNormalTabsForPersistence())
+                val exported = tabManager.exportNormalTabsForPersistence()
+                syncStore.saveTabsSync(exported, tabState.value.closedTabs)
+                repository.replaceSavedTabs(exported)
                 prefsRepo.saveClosedTabs(tabState.value.closedTabs)
             } else {
+                syncStore.saveTabsSync(emptyList(), emptyList())
                 repository.replaceSavedTabs(emptyList())
                 prefsRepo.saveClosedTabs(emptyList())
             }
@@ -993,11 +1100,95 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _toastMessage.value = null
     }
 
+    fun exportBackupToUri(uri: Uri) {
+        val strings = stringsFor(currentPrefs.language)
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                runCatching {
+                    val prefs = prefsRepo.preferencesFlow.first()
+                    val allBookmarks = repository.getAllBookmarksSnapshot()
+                    val tabs = if (prefs.rememberSessionOnClose) {
+                        tabManager.exportNormalTabsForPersistence()
+                    } else {
+                        emptyList()
+                    }
+                    val closed = if (prefs.rememberSessionOnClose) {
+                        tabState.value.closedTabs
+                    } else {
+                        emptyList()
+                    }
+                    val json = BrowserBackupManager.serialize(
+                        BrowserBackupPayload(
+                            preferences = prefs,
+                            bookmarks = allBookmarks,
+                            savedTabs = tabs,
+                            closedTabs = closed
+                        )
+                    )
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Cannot open output stream")
+                    true
+                }.getOrDefault(false)
+            }
+            showToast(if (success) strings.backupExported else strings.backupFailed)
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) {
+        val strings = stringsFor(currentPrefs.language)
+        viewModelScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        input.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: return@runCatching null
+                    BrowserBackupManager.deserialize(raw)
+                }.getOrNull()
+            }
+            if (payload == null) {
+                showToast(strings.backupFailed)
+                return@launch
+            }
+            withContext(NonCancellable) {
+                prefsRepo.restoreAllPreferences(payload.preferences)
+                syncStore.savePrefsSync(payload.preferences)
+                payload.bookmarks.forEach { b ->
+                    repository.addOrUpdateBookmark(b.title, b.url, b.folderName, b.faviconUrl)
+                }
+                if (payload.preferences.rememberSessionOnClose &&
+                    (payload.savedTabs.isNotEmpty() || payload.closedTabs.isNotEmpty())
+                ) {
+                    tabManager.restoreNormalTabs(payload.savedTabs, payload.closedTabs)
+                    val exported = tabManager.exportNormalTabsForPersistence()
+                    repository.replaceSavedTabs(exported)
+                    syncStore.saveTabsSync(exported, tabState.value.closedTabs)
+                    webViewRegistry.pruneTabStates(tabState.value.normalTabs.map { it.id }.toSet())
+                    val active = tabState.value.activeTab
+                    if (active != null && active.isKurdSearch) {
+                        val q = UrlResolver.extractKurdSearchQuery(active.url)
+                        if (q.isNotBlank()) executeKurdSearch(active.id, q, isPrivate = false)
+                    }
+                }
+            }
+            val nextStrings = stringsFor(payload.preferences.language)
+            showToast(nextStrings.backupImported)
+        }
+    }
+
     private suspend fun persistNormalTabs() {
-        if (currentPrefs.rememberSessionOnClose) {
-            repository.replaceSavedTabs(tabManager.exportNormalTabsForPersistence())
-        } else {
-            repository.replaceSavedTabs(emptyList())
+        if (!isSessionRestored) return
+        withContext(NonCancellable) {
+            if (currentPrefs.rememberSessionOnClose) {
+                val exported = tabManager.exportNormalTabsForPersistence()
+                val closed = tabState.value.closedTabs
+                syncStore.saveTabsSync(exported, closed)
+                repository.replaceSavedTabs(exported)
+            } else {
+                syncStore.saveTabsSync(emptyList(), emptyList())
+                repository.replaceSavedTabs(emptyList())
+            }
         }
     }
 
@@ -1011,8 +1202,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        saveSessionSnapshotSync()
         (tabState.value.normalTabs + tabState.value.privateTabs).forEach {
-            webViewRegistry.destroyTabWebView(it.id, it.isPrivate)
+            webViewRegistry.destroyTabWebView(it.id, it.isPrivate, deleteSavedState = false)
         }
     }
 }

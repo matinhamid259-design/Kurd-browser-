@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,7 +41,10 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
@@ -71,12 +82,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.ai.KurdMiniAiState
 import com.example.localization.LocalBrowserStrings
 import com.example.search.KurdImageResult
 import com.example.search.KurdNewsResult
 import com.example.search.KurdSearchResponse
+import com.example.search.KurdSearchResult
+import com.example.search.KurdSearchService
 import com.example.search.KurdSearchTab
 import com.example.search.KurdVideoResult
 import com.example.ui.components.KurdLogoMark
@@ -118,6 +132,9 @@ fun KurdSearchResultsView(
     val focusManager = LocalFocusManager.current
     var editableQuery by remember(query) { mutableStateOf(query) }
     var inspectedImage by remember { mutableStateOf<KurdImageResult?>(null) }
+    var useLiveWeb by remember(query) { mutableStateOf(false) }
+    var userChoseCards by remember(query) { mutableStateOf(false) }
+    var aiExpanded by remember(query) { mutableStateOf(true) }
 
     val activeTab = searchState.activeTab
     val response = searchState.response
@@ -129,454 +146,322 @@ fun KurdSearchResultsView(
     val displayedVideos = searchState.videos
     val showingLoader = searchState.isLoading || searchState.isTabLoading
 
+    val isWebEligibleTab = activeTab == KurdSearchTab.ALL || activeTab == KurdSearchTab.WEB
+    val autoLiveWeb = isWebEligibleTab &&
+        !searchState.isLoading &&
+        response != null &&
+        webResults.isEmpty() &&
+        !userChoseCards &&
+        query.isNotBlank()
+    val showLiveWeb = isWebEligibleTab && (useLiveWeb || autoLiveWeb)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 780.dp)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // KURD Search Header, Inline Box, and Google-like Category Tabs
-            item(key = "kurd_search_header") {
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            KurdLogoMark(size = 28.dp, isPrivate = isPrivate, animateRing = false)
-                            Text(
-                                text = "KURD Search",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.weight(1f))
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (adBlockEnabled) {
-                                        Icon(
-                                            Icons.Rounded.Shield,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = strings.kurdSearchBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(24.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                BasicTextField(
-                                    value = editableQuery,
-                                    onValueChange = { editableQuery = it },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(
-                                        onSearch = {
-                                            focusManager.clearFocus()
-                                            if (editableQuery.isNotBlank()) {
-                                                onSearchSubmit(editableQuery)
-                                            }
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("kurd_search_page_input")
-                                )
-                                if (editableQuery.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { editableQuery = "" },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        if (editableQuery.isNotBlank()) {
-                                            onSearchSubmit(editableQuery)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .testTag("kurd_search_submit_btn")
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Search,
-                                        contentDescription = strings.searchWith,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Google-like Category Tabs: All | Images | Videos | News | Topics
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = activeTab == KurdSearchTab.ALL,
-                                onClick = { onSelectSearchTab(KurdSearchTab.ALL) },
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text(strings.kurdSearchAllTab) },
-                                modifier = Modifier.testTag("search_tab_all")
-                            )
-                            FilterChip(
-                                selected = activeTab == KurdSearchTab.IMAGES,
-                                onClick = { onSelectSearchTab(KurdSearchTab.IMAGES) },
-                                leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text(strings.kurdSearchImagesTab) },
-                                modifier = Modifier.testTag("search_tab_images")
-                            )
-                            FilterChip(
-                                selected = activeTab == KurdSearchTab.VIDEOS,
-                                onClick = { onSelectSearchTab(KurdSearchTab.VIDEOS) },
-                                leadingIcon = { Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text(strings.kurdSearchVideosTab) },
-                                modifier = Modifier.testTag("search_tab_videos")
-                            )
-                            FilterChip(
-                                selected = activeTab == KurdSearchTab.NEWS,
-                                onClick = { onSelectSearchTab(KurdSearchTab.NEWS) },
-                                leadingIcon = { Icon(Icons.Rounded.Article, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text(strings.kurdSearchNewsTab) },
-                                modifier = Modifier.testTag("search_tab_news")
-                            )
-                            if (relatedTopics.isNotEmpty()) {
-                                FilterChip(
-                                    selected = activeTab == KurdSearchTab.TOPICS,
-                                    onClick = { onSelectSearchTab(KurdSearchTab.TOPICS) },
-                                    label = { Text("${strings.kurdSearchTopicsTab} (${relatedTopics.size})") },
-                                    modifier = Modifier.testTag("search_tab_topics")
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---------------- KURD MINI AI CARD (Visible independently while web results load/display on All tab) ----------------
-            if (activeTab == KurdSearchTab.ALL && searchState.miniAiState != KurdMiniAiState.Idle) {
-                item(key = "kurd_mini_ai_card") {
-                    KurdMiniAiCard(
-                        query = query,
-                        aiState = searchState.miniAiState,
+        if (showLiveWeb) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 780.dp)
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    KurdSearchHeader(
+                        editableQuery = editableQuery,
+                        onQueryChange = { editableQuery = it },
+                        onSubmit = {
+                            focusManager.clearFocus()
+                            if (editableQuery.isNotBlank()) onSearchSubmit(editableQuery)
+                        },
                         isPrivate = isPrivate,
-                        remembered = searchState.miniAiRemembered,
-                        onRetry = onRetryMiniAi,
-                        onRemember = { answer -> onRememberMiniAi(query, answer) }
+                        adBlockEnabled = adBlockEnabled,
+                        activeTab = activeTab,
+                        relatedCount = relatedTopics.size,
+                        showLiveWeb = true,
+                        onSelectSearchTab = { tab ->
+                            if (tab != KurdSearchTab.ALL && tab != KurdSearchTab.WEB) {
+                                useLiveWeb = false
+                            }
+                            onSelectSearchTab(tab)
+                        },
+                        onToggleLiveWeb = {
+                            useLiveWeb = false
+                            userChoseCards = true
+                        }
                     )
                 }
-            }
-
-            // Loading progress / skeleton
-            if (showingLoader) {
-                item(key = "kurd_search_loading") {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    repeat(4) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(92.dp)
-                                .padding(bottom = 10.dp)
-                        ) {}
+                if (activeTab == KurdSearchTab.ALL && searchState.miniAiState != KurdMiniAiState.Idle) {
+                    Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+                        KurdMiniAiCard(
+                            query = query,
+                            aiState = searchState.miniAiState,
+                            isPrivate = isPrivate,
+                            remembered = searchState.miniAiRemembered,
+                            expanded = aiExpanded,
+                            onToggleExpanded = { aiExpanded = !aiExpanded },
+                            onRetry = onRetryMiniAi,
+                            onRemember = { answer -> onRememberMiniAi(query, answer) }
+                        )
                     }
                 }
+                LiveWebSearchView(
+                    query = query,
+                    isPrivate = isPrivate,
+                    onOpenUrl = onOpenUrl,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("kurd_search_live_webview")
+                )
             }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 780.dp)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "kurd_search_header") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    KurdSearchHeader(
+                        editableQuery = editableQuery,
+                        onQueryChange = { editableQuery = it },
+                        onSubmit = {
+                            focusManager.clearFocus()
+                            if (editableQuery.isNotBlank()) onSearchSubmit(editableQuery)
+                        },
+                        isPrivate = isPrivate,
+                        adBlockEnabled = adBlockEnabled,
+                        activeTab = activeTab,
+                        relatedCount = relatedTopics.size,
+                        showLiveWeb = false,
+                        onSelectSearchTab = onSelectSearchTab,
+                        onToggleLiveWeb = {
+                            useLiveWeb = true
+                            userChoseCards = false
+                        }
+                    )
+                }
 
-            // ---------------- ALL TAB ----------------
-            if (!showingLoader && activeTab == KurdSearchTab.ALL) {
-                if (instant != null) {
-                    item(key = "kurd_search_instant") {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-                            ),
-                            shape = RoundedCornerShape(18.dp),
+                // KURD Mini AI card (independent of web index loading, collapsible once loaded)
+                if (activeTab == KurdSearchTab.ALL && searchState.miniAiState != KurdMiniAiState.Idle) {
+                    item(key = "kurd_mini_ai_card") {
+                        KurdMiniAiCard(
+                            query = query,
+                            aiState = searchState.miniAiState,
+                            isPrivate = isPrivate,
+                            remembered = searchState.miniAiRemembered,
+                            expanded = aiExpanded,
+                            onToggleExpanded = { aiExpanded = !aiExpanded },
+                            onRetry = onRetryMiniAi,
+                            onRemember = { answer -> onRememberMiniAi(query, answer) }
+                        )
+                    }
+                }
+
+                // Loading progress / skeleton
+                if (showingLoader) {
+                    item(key = "kurd_search_loading") {
+                        LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("kurd_search_instant_card")
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = strings.kurdSearchInstantAnswer,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (instant.abstractSource.isNotBlank()) {
-                                        Text(
-                                            text = "• ${instant.abstractSource}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = instant.heading,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        val body = instant.answerText.ifBlank { instant.abstractText }
-                                        if (body.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            Text(
-                                                text = body,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                    }
-                                    if (!instant.imageUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = instant.imageUrl,
-                                            contentDescription = instant.heading,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(68.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                        )
-                                    }
-                                }
-                                if (instant.abstractUrl.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    OutlinedButton(onClick = { onOpenUrl(instant.abstractUrl) }) {
-                                        Text(instant.abstractSource.ifBlank { instant.abstractUrl })
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
+                                .clip(CircleShape)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        repeat(4) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(92.dp)
+                                    .padding(bottom = 10.dp)
+                            ) {}
                         }
                     }
                 }
 
-                // Inline Images Preview Strip on All Tab (Google-style)
-                val previewImages = response?.previewImages.orEmpty()
-                if (previewImages.isNotEmpty()) {
-                    item(key = "all_images_preview") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // ---------------- ALL TAB (Websites first!) ----------------
+                if (!showingLoader && activeTab == KurdSearchTab.ALL) {
+                    if (webResults.isNotEmpty()) {
+                        item(key = "all_websites_header") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = strings.kurdSearchImagesTab,
+                                    text = strings.kurdSearchWebsitesHeader,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = { onSelectSearchTab(KurdSearchTab.IMAGES) }) {
-                                    Text(strings.seeAll)
+                                if (webResults.size > 4 || response?.ddgWebBlocked == true) {
+                                    TextButton(onClick = { onSelectSearchTab(KurdSearchTab.WEB) }) {
+                                        Text(strings.seeAll)
+                                    }
                                 }
                             }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(previewImages, key = { "prev_img_${it.imageUrl}" }) { img ->
-                                    Card(
-                                        onClick = { inspectedImage = img },
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.size(width = 132.dp, height = 104.dp)
-                                    ) {
-                                        AsyncImage(
-                                            model = img.thumbnailUrl,
-                                            contentDescription = img.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                        }
+                        items(
+                            items = webResults.take(4),
+                            key = { "web_top_${it.url}" }
+                        ) { item ->
+                            WebResultCard(
+                                item = item,
+                                onOpen = { onOpenUrl(item.url) },
+                                onOpenNewTab = { onOpenInNewTab(item.url) }
+                            )
+                        }
+                        if (response?.ddgWebBlocked == true) {
+                            item(key = "all_more_websites_btn") {
+                                OutlinedButton(
+                                    onClick = {
+                                        useLiveWeb = true
+                                        userChoseCards = false
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("kurd_search_more_websites_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(strings.kurdSearchMoreWebsites)
+                                }
+                            }
+                        }
+                    } else if (response != null) {
+                        item(key = "all_websites_empty_prompt") {
+                            OutlinedButton(
+                                onClick = {
+                                    useLiveWeb = true
+                                    userChoseCards = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.kurdSearchMoreWebsites)
+                            }
+                        }
+                    }
+
+                    if (instant != null) {
+                        item(key = "kurd_search_instant") {
+                            InstantAnswerCard(instant = instant, onOpenUrl = onOpenUrl)
+                        }
+                    }
+
+                    val previewImages = response?.previewImages.orEmpty()
+                    if (previewImages.isNotEmpty()) {
+                        item(key = "all_images_preview") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = strings.kurdSearchImagesTab,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { onSelectSearchTab(KurdSearchTab.IMAGES) }) {
+                                        Text(strings.seeAll)
+                                    }
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(previewImages, key = { "prev_img_${it.imageUrl}" }) { img ->
+                                        Card(
+                                            onClick = { inspectedImage = img },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.size(width = 132.dp, height = 104.dp)
+                                        ) {
+                                            AsyncImage(
+                                                model = img.thumbnailUrl,
+                                                contentDescription = img.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                // Inline Top News Preview on All Tab
-                val previewNews = response?.previewNews.orEmpty()
-                if (previewNews.isNotEmpty()) {
-                    item(key = "all_news_preview_header") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = strings.kurdSearchNewsTab,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = { onSelectSearchTab(KurdSearchTab.NEWS) }) {
-                                Text(strings.seeAll)
-                            }
-                        }
-                    }
-                    items(previewNews.take(3), key = { "prev_news_${it.url}" }) { article ->
-                        NewsResultCard(
-                            article = article,
-                            onOpen = { onOpenUrl(article.url) },
-                            onOpenNewTab = { onOpenInNewTab(article.url) }
-                        )
-                    }
-                }
-
-                // Organic Web Results
-                items(
-                    items = webResults,
-                    key = { "web_${it.url}" }
-                ) { item ->
-                    Card(
-                        onClick = { onOpenUrl(item.url) },
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("kurd_search_result_card")
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                    val previewNews = response?.previewNews.orEmpty()
+                    if (previewNews.isNotEmpty()) {
+                        item(key = "all_news_preview_header") {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val badgeChar = item.displayDomain.firstOrNull()?.uppercaseChar()?.toString() ?: "W"
-                                    Text(
-                                        text = badgeChar,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
                                 Text(
-                                    text = item.displayDomain,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = strings.kurdSearchNewsTab,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
                                 )
-                                IconButton(
-                                    onClick = { onOpenInNewTab(item.url) },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.OpenInNew,
-                                        contentDescription = strings.openInNewTab,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                TextButton(onClick = { onSelectSearchTab(KurdSearchTab.NEWS) }) {
+                                    Text(strings.seeAll)
                                 }
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                        }
+                        items(previewNews.take(3), key = { "prev_news_${it.url}" }) { article ->
+                            NewsResultCard(
+                                article = article,
+                                onOpen = { onOpenUrl(article.url) },
+                                onOpenNewTab = { onOpenInNewTab(article.url) }
                             )
-                            if (item.snippet.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = item.snippet,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        }
+                    }
+
+                    val remainingWeb = webResults.drop(4)
+                    if (remainingWeb.isNotEmpty()) {
+                        items(
+                            items = remainingWeb,
+                            key = { "web_more_${it.url}" }
+                        ) { item ->
+                            WebResultCard(
+                                item = item,
+                                onOpen = { onOpenUrl(item.url) },
+                                onOpenNewTab = { onOpenInNewTab(item.url) }
+                            )
+                        }
+                    }
+                }
+
+                // ---------------- WEBSITES TAB ----------------
+                if (!showingLoader && activeTab == KurdSearchTab.WEB) {
+                    items(
+                        items = webResults,
+                        key = { "web_tab_${it.url}" }
+                    ) { item ->
+                        WebResultCard(
+                            item = item,
+                            onOpen = { onOpenUrl(item.url) },
+                            onOpenNewTab = { onOpenInNewTab(item.url) }
+                        )
+                    }
+                    if (webResults.isNotEmpty()) {
+                        item(key = "web_tab_more_live_btn") {
+                            OutlinedButton(
+                                onClick = {
+                                    useLiveWeb = true
+                                    userChoseCards = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.kurdSearchMoreWebsites)
                             }
                         }
                     }
                 }
-            }
 
             // ---------------- IMAGES TAB ----------------
             if (!showingLoader && activeTab == KurdSearchTab.IMAGES) {
@@ -710,10 +595,9 @@ fun KurdSearchResultsView(
                                         modifier = Modifier.weight(1f)
                                     )
                                     IconButton(
-                                        onClick = { onOpenInNewTab(video.url) },
-                                        modifier = Modifier.size(28.dp)
+                                        onClick = { onOpenInNewTab(video.url) }
                                     ) {
-                                        Icon(Icons.Rounded.OpenInNew, contentDescription = strings.openInNewTab, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.OpenInNew, contentDescription = strings.openInNewTab, modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -786,11 +670,11 @@ fun KurdSearchResultsView(
                 }
             }
 
-            // Empty / Error fallback
+            // Empty / Error fallback (do not hide when Mini AI is visible)
             val isEmptyForCurrentTab = when (activeTab) {
                 KurdSearchTab.ALL -> webResults.isEmpty() && instant == null &&
-                    previewImagesCompatEmpty(response) && relatedTopics.isEmpty() &&
-                    searchState.miniAiState is KurdMiniAiState.Idle
+                    previewImagesCompatEmpty(response) && relatedTopics.isEmpty()
+                KurdSearchTab.WEB -> webResults.isEmpty()
                 KurdSearchTab.IMAGES -> displayedImages.isEmpty()
                 KurdSearchTab.VIDEOS -> displayedVideos.isEmpty()
                 KurdSearchTab.NEWS -> displayedNews.isEmpty()
@@ -826,8 +710,15 @@ fun KurdSearchResultsView(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(strings.retry)
                                 }
-                                Button(onClick = { onOpenUrl(fallbackDdgUrl) }) {
-                                    Text(strings.kurdSearchOpenOnDdg)
+                                Button(onClick = {
+                                    if (isWebEligibleTab) {
+                                        useLiveWeb = true
+                                        userChoseCards = false
+                                    } else {
+                                        onOpenUrl(fallbackDdgUrl)
+                                    }
+                                }) {
+                                    Text(if (isWebEligibleTab) strings.kurdSearchLiveWeb else strings.kurdSearchOpenOnDdg)
                                 }
                             }
                         }
@@ -865,10 +756,11 @@ fun KurdSearchResultsView(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { onOpenUrl(fallbackDdgUrl) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = 8.dp, vertical = 12.dp)
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -972,10 +864,9 @@ fun NewsResultCard(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
-                        onClick = onOpenNewTab,
-                        modifier = Modifier.size(26.dp)
+                        onClick = onOpenNewTab
                     ) {
-                        Icon(Icons.Rounded.OpenInNew, contentDescription = strings.openInNewTab, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = strings.openInNewTab, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -1013,15 +904,446 @@ fun NewsResultCard(
 }
 
 @Composable
+private fun KurdSearchHeader(
+    editableQuery: String,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    isPrivate: Boolean,
+    adBlockEnabled: Boolean,
+    activeTab: KurdSearchTab,
+    relatedCount: Int,
+    showLiveWeb: Boolean,
+    onSelectSearchTab: (KurdSearchTab) -> Unit,
+    onToggleLiveWeb: () -> Unit
+) {
+    val strings = LocalBrowserStrings.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                KurdLogoMark(size = 28.dp, isPrivate = isPrivate, animateRing = false)
+                Text(
+                    text = "KURD Search",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (adBlockEnabled) {
+                            Icon(
+                                Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        Text(
+                            text = strings.kurdSearchBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    BasicTextField(
+                        value = editableQuery,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kurd_search_page_input")
+                    )
+                    if (editableQuery.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    IconButton(
+                        onClick = onSubmit,
+                        modifier = Modifier.testTag("kurd_search_submit_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = strings.searchWith,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = activeTab == KurdSearchTab.ALL,
+                    onClick = { onSelectSearchTab(KurdSearchTab.ALL) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(strings.kurdSearchAllTab) },
+                    modifier = Modifier.testTag("search_tab_all")
+                )
+                FilterChip(
+                    selected = activeTab == KurdSearchTab.WEB,
+                    onClick = { onSelectSearchTab(KurdSearchTab.WEB) },
+                    leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(strings.kurdSearchWebsitesHeader) },
+                    modifier = Modifier.testTag("search_tab_web")
+                )
+                FilterChip(
+                    selected = activeTab == KurdSearchTab.IMAGES,
+                    onClick = { onSelectSearchTab(KurdSearchTab.IMAGES) },
+                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(strings.kurdSearchImagesTab) },
+                    modifier = Modifier.testTag("search_tab_images")
+                )
+                FilterChip(
+                    selected = activeTab == KurdSearchTab.VIDEOS,
+                    onClick = { onSelectSearchTab(KurdSearchTab.VIDEOS) },
+                    leadingIcon = { Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(strings.kurdSearchVideosTab) },
+                    modifier = Modifier.testTag("search_tab_videos")
+                )
+                FilterChip(
+                    selected = activeTab == KurdSearchTab.NEWS,
+                    onClick = { onSelectSearchTab(KurdSearchTab.NEWS) },
+                    leadingIcon = { Icon(Icons.Rounded.Article, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(strings.kurdSearchNewsTab) },
+                    modifier = Modifier.testTag("search_tab_news")
+                )
+                if (relatedCount > 0) {
+                    FilterChip(
+                        selected = activeTab == KurdSearchTab.TOPICS,
+                        onClick = { onSelectSearchTab(KurdSearchTab.TOPICS) },
+                        label = { Text("${strings.kurdSearchTopicsTab} ($relatedCount)") },
+                        modifier = Modifier.testTag("search_tab_topics")
+                    )
+                }
+                if (activeTab == KurdSearchTab.ALL || activeTab == KurdSearchTab.WEB) {
+                    FilterChip(
+                        selected = showLiveWeb,
+                        onClick = onToggleLiveWeb,
+                        leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(if (showLiveWeb) strings.kurdSearchNativeView else strings.kurdSearchLiveWeb) },
+                        modifier = Modifier.testTag("search_toggle_live_web")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebResultCard(
+    item: KurdSearchResult,
+    onOpen: () -> Unit,
+    onOpenNewTab: () -> Unit
+) {
+    val strings = LocalBrowserStrings.current
+    Card(
+        onClick = onOpen,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("kurd_search_result_card")
+    ) {
+        Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val badgeChar = item.displayDomain.firstOrNull()?.uppercaseChar()?.toString() ?: "W"
+                    Text(
+                        text = badgeChar,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Text(
+                    text = item.displayDomain,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onOpenNewTab) {
+                    Icon(
+                        Icons.Rounded.OpenInNew,
+                        contentDescription = strings.openInNewTab,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 8.dp)
+            )
+            if (item.snippet.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = item.snippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstantAnswerCard(
+    instant: com.example.search.KurdInstantAnswer,
+    onOpenUrl: (String) -> Unit
+) {
+    val strings = LocalBrowserStrings.current
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        ),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("kurd_search_instant_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = strings.kurdSearchInstantAnswer,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (instant.abstractSource.isNotBlank()) {
+                    Text(
+                        text = "• ${instant.abstractSource}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = instant.heading,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    val body = instant.answerText.ifBlank { instant.abstractText }
+                    if (body.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                if (!instant.imageUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = instant.imageUrl,
+                        contentDescription = instant.heading,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+            }
+            if (instant.abstractUrl.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(onClick = { onOpenUrl(instant.abstractUrl) }) {
+                    Text(instant.abstractSource.ifBlank { instant.abstractUrl })
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LiveWebSearchView(
+    query: String,
+    isPrivate: Boolean,
+    onOpenUrl: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val targetUrl = remember(query) {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        "https://duckduckgo.com/?q=$encoded&ia=web"
+    }
+    var lastLoadedUrl by remember { mutableStateOf("") }
+    var isLoading by remember(query) { mutableStateOf(true) }
+
+    Box(modifier = modifier) {
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = !isPrivate
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        allowFileAccess = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        mediaPlaybackRequiresUserGesture = true
+                    }
+                    runCatching {
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, !isPrivate)
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val req = request ?: return false
+                            if (!req.isForMainFrame) return false
+                            val raw = req.url?.toString() ?: return false
+                            val scheme = req.url?.scheme?.lowercase() ?: return false
+                            if (scheme != "http" && scheme != "https") return false
+                            val host = req.url?.host?.lowercase().orEmpty()
+                            val isDdg = host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
+                            if (isDdg && raw.contains("uddg=")) {
+                                onOpenUrl(KurdSearchService.unwrapDuckDuckGoRedirect(raw))
+                                return true
+                            }
+                            if (!isDdg) {
+                                onOpenUrl(raw)
+                                return true
+                            }
+                            return false
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            isLoading = false
+                        }
+                    }
+                }
+            },
+            update = { webView ->
+                if (lastLoadedUrl != targetUrl) {
+                    lastLoadedUrl = targetUrl
+                    isLoading = true
+                    webView.loadUrl(targetUrl)
+                }
+            },
+            onRelease = { webView ->
+                runCatching {
+                    webView.stopLoading()
+                    webView.destroy()
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (isLoading) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+            )
+        }
+    }
+}
+
+@Composable
 private fun KurdMiniAiCard(
     query: String,
     aiState: KurdMiniAiState,
     isPrivate: Boolean,
     remembered: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     onRetry: () -> Unit,
     onRemember: (String) -> Unit
 ) {
     val strings = LocalBrowserStrings.current
+    val canCollapse = aiState is KurdMiniAiState.Success || aiState is KurdMiniAiState.Error
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
@@ -1032,9 +1354,11 @@ private fun KurdMiniAiCard(
             .fillMaxWidth()
             .testTag("kurd_mini_ai_card")
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = canCollapse) { onToggleExpanded() },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1065,7 +1389,7 @@ private fun KurdMiniAiCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (aiState is KurdMiniAiState.Success && !isPrivate) {
+                if (aiState is KurdMiniAiState.Success && !isPrivate && expanded) {
                     if (remembered) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -1100,63 +1424,75 @@ private fun KurdMiniAiCard(
                         }
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            when (aiState) {
-                KurdMiniAiState.Idle -> Unit
-                KurdMiniAiState.Loading -> {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = strings.kurdMiniAiThinking,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                is KurdMiniAiState.Streaming -> {
-                    Text(
-                        text = aiState.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .clip(CircleShape)
-                    )
-                }
-                is KurdMiniAiState.Success -> {
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(
-                            text = aiState.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.testTag("kurd_mini_ai_answer_text")
+                if (canCollapse) {
+                    IconButton(onClick = onToggleExpanded) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expanded) strings.close else strings.seeAll,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-                is KurdMiniAiState.Error -> {
-                    Text(
-                        text = aiState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onRetry,
-                        modifier = Modifier.testTag("kurd_mini_ai_retry_btn")
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.retry)
+            }
+
+            AnimatedVisibility(visible = expanded || !canCollapse) {
+                Column {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    when (aiState) {
+                        KurdMiniAiState.Idle -> Unit
+                        KurdMiniAiState.Loading -> {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(CircleShape)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = strings.kurdMiniAiThinking,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        is KurdMiniAiState.Streaming -> {
+                            Text(
+                                text = aiState.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                        is KurdMiniAiState.Success -> {
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(
+                                    text = aiState.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("kurd_mini_ai_answer_text")
+                                )
+                            }
+                        }
+                        is KurdMiniAiState.Error -> {
+                            Text(
+                                text = aiState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onRetry,
+                                modifier = Modifier.testTag("kurd_mini_ai_retry_btn")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.retry)
+                            }
+                        }
                     }
                 }
             }

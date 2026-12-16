@@ -171,11 +171,24 @@ fun SetupWizardScreen(
                     .clip(CircleShape)
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "${step + 1} / $totalSteps",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "${step + 1} / $totalSteps",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+                if (step < totalSteps - 1) {
+                    TextButton(
+                        onClick = onFinishSetup,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .testTag("wizard_skip_all_button")
+                    ) {
+                        Text(strings.skipSetup)
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier

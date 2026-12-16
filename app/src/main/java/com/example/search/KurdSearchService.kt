@@ -4,8 +4,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -15,6 +17,7 @@ import java.util.concurrent.TimeUnit
 
 enum class KurdSearchTab {
     ALL,
+    WEB,
     IMAGES,
     VIDEOS,
     NEWS,
@@ -78,6 +81,7 @@ data class KurdSearchResponse(
     val relatedTopics: List<KurdRelatedTopic> = emptyList(),
     val previewImages: List<KurdImageResult> = emptyList(),
     val previewNews: List<KurdNewsResult> = emptyList(),
+    val ddgWebBlocked: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -101,19 +105,57 @@ class KurdSearchService {
         coroutineScope {
             val vqdDeferred = async { resolveVqd(cleanQuery, encoded) }
             val instantDeferred = async { fetchInstantAnswer(encoded) }
-            val webDeferred = async { fetchWebResults(encoded) }
+            val wikiDeferred = async { fetchWikipediaResults(cleanQuery, encoded) }
 
             val vqd = vqdDeferred.await()
+            val webDeferred = async { fetchWebResults(cleanQuery, encoded, vqd) }
             val imagesDeferred = async { fetchImagesInternal(cleanQuery, encoded, vqd).take(8) }
             val newsDeferred = async { fetchNewsInternal(cleanQuery, encoded, vqd).take(4) }
 
             val (instant, related) = instantDeferred.await()
-            val (results, webError) = webDeferred.await()
+            val (ddgResults, webError, ddgBlocked) = webDeferred.await()
+            val wikiResults = wikiDeferred.await()
             val previewImages = imagesDeferred.await()
             val previewNews = newsDeferred.await()
 
+            val mergedWeb = buildList {
+                val seen = HashSet<String>()
+                fun addUnique(item: KurdSearchResult) {
+                    if (item.url.startsWith("http") && seen.add(item.url.trimEnd('/'))) {
+                        add(item)
+                    }
+                }
+                ddgResults.forEach(::addUnique)
+                if (size < 4) {
+                    if (instant != null && instant.abstractUrl.startsWith("http")) {
+                        addUnique(
+                            KurdSearchResult(
+                                title = instant.heading.ifBlank { cleanQuery },
+                                url = instant.abstractUrl,
+                                displayDomain = extractDomainBreadcrumb(instant.abstractUrl),
+                                snippet = instant.abstractText.ifBlank { instant.answerText }
+                            )
+                        )
+                    }
+                    wikiResults.forEach(::addUnique)
+                    related.take(6).forEach { topic ->
+                        val splitIdx = topic.title.indexOf(" - ")
+                        val title = if (splitIdx > 2) topic.title.substring(0, splitIdx) else topic.title.take(80)
+                        val snippet = if (splitIdx > 2) topic.title.substring(splitIdx + 3) else ""
+                        addUnique(
+                            KurdSearchResult(
+                                title = title.trim(),
+                                url = topic.url,
+                                displayDomain = extractDomainBreadcrumb(topic.url),
+                                snippet = snippet.trim()
+                            )
+                        )
+                    }
+                }
+            }.take(20)
+
             val effectiveError = if (
-                results.isEmpty() &&
+                mergedWeb.isEmpty() &&
                 instant == null &&
                 related.isEmpty() &&
                 previewImages.isEmpty() &&
@@ -127,10 +169,11 @@ class KurdSearchService {
             KurdSearchResponse(
                 query = cleanQuery,
                 instantAnswer = instant,
-                webResults = results,
+                webResults = mergedWeb,
                 relatedTopics = related,
                 previewImages = previewImages,
                 previewNews = previewNews,
+                ddgWebBlocked = ddgBlocked,
                 errorMessage = effectiveError
             )
         }
@@ -259,11 +302,14 @@ class KurdSearchService {
     private fun fetchNewsInternal(cleanQuery: String, encodedQuery: String, vqd: String?): List<KurdNewsResult> {
         val ddg = fetchDuckDuckGoNews(encodedQuery, vqd)
         if (ddg.isNotEmpty()) return ddg
-        return if (cleanQuery.contains("football", ignoreCase = true) || cleanQuery.contains("soccer", ignoreCase = true)) {
-            fetchRssFeed("https://feeds.bbci.co.uk/sport/football/rss.xml", "BBC Sport")
-        } else {
-            emptyList()
+        if (cleanQuery.contains("football", ignoreCase = true) || cleanQuery.contains("soccer", ignoreCase = true)) {
+            val bbc = fetchRssFeed("https://feeds.bbci.co.uk/sport/football/rss.xml", "BBC Sport")
+            if (bbc.isNotEmpty()) return bbc
         }
+        return fetchRssFeed(
+            "https://news.google.com/rss/search?q=$encodedQuery&hl=en-US&gl=US&ceid=US:en",
+            "Google News"
+        )
     }
 
     private fun fetchDuckDuckGoNews(encodedQuery: String, vqd: String?): List<KurdNewsResult> {
@@ -314,25 +360,75 @@ class KurdSearchService {
         }
     }
 
-    private fun fetchWebResults(encodedQuery: String): Pair<List<KurdSearchResult>, String?> {
-        val endpoints = listOf(
-            "https://html.duckduckgo.com/html/?q=$encodedQuery",
-            "https://lite.duckduckgo.com/lite/?q=$encodedQuery"
-        )
+    private fun fetchWebResults(
+        cleanQuery: String,
+        encodedQuery: String,
+        vqd: String?
+    ): Triple<List<KurdSearchResult>, String?, Boolean> {
         var lastError: String? = null
-        for (endpoint in endpoints) {
+        var ddgBlocked = false
+
+        // Tier 1: DuckDuckGo d.js organic index when vqd is available
+        if (!vqd.isNullOrBlank()) {
             try {
+                val djsUrl =
+                    "https://links.duckduckgo.com/d.js?q=$encodedQuery&l=us-en&p=1&s=0&vqd=$vqd&o=json&dl=en&ct=US&ss_mkt=us&sp=1&ex=-1"
                 val req = Request.Builder()
-                    .url(endpoint)
+                    .url(djsUrl)
                     .header("User-Agent", USER_AGENT)
+                    .header("Referer", "https://duckduckgo.com/")
+                    .header("Accept", "application/json, text/javascript, */*; q=0.01")
                     .header("Accept-Language", "en-US,en;q=0.9")
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val html = resp.body?.string().orEmpty()
+                    val body = resp.body?.string().orEmpty()
+                    if (isBotChallengeHtml(resp.code, body)) {
+                        ddgBlocked = true
+                    } else if (resp.code == 200) {
+                        val parsed = parseDdgDjsResults(body)
+                        if (parsed.isNotEmpty()) {
+                            return Triple(parsed, null, false)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e.localizedMessage
+            }
+        }
+
+        // Tier 2: DuckDuckGo HTML and Lite (POST then GET, rejecting bot challenges like HTTP 202)
+        val attempts: List<Request> = listOf(
+            Request.Builder()
+                .url("https://html.duckduckgo.com/html/")
+                .post(FormBody.Builder().add("q", cleanQuery).build()),
+            Request.Builder()
+                .url("https://html.duckduckgo.com/html/?q=$encodedQuery"),
+            Request.Builder()
+                .url("https://lite.duckduckgo.com/lite/")
+                .post(FormBody.Builder().add("q", cleanQuery).build()),
+            Request.Builder()
+                .url("https://lite.duckduckgo.com/lite/?q=$encodedQuery")
+        ).map { builder ->
+            builder
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", "https://duckduckgo.com/")
+                .build()
+        }
+
+        for (req in attempts) {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val html = resp.body?.string().orEmpty()
+                    if (isBotChallengeHtml(resp.code, html)) {
+                        ddgBlocked = true
+                        return@use
+                    }
+                    if (resp.code == 200) {
                         val parsed = parseHtmlResults(html)
                         if (parsed.isNotEmpty()) {
-                            return parsed to null
+                            return Triple(parsed, null, false)
                         }
                     } else {
                         lastError = "Search service returned HTTP ${resp.code}"
@@ -342,7 +438,32 @@ class KurdSearchService {
                 lastError = e.localizedMessage ?: "Network unavailable"
             }
         }
-        return emptyList<KurdSearchResult>() to lastError
+        return Triple(emptyList(), lastError, ddgBlocked)
+    }
+
+    private fun fetchWikipediaResults(cleanQuery: String, encodedQuery: String): List<KurdSearchResult> {
+        val hasKurdishScript = containsArabicOrKurdishScript(cleanQuery)
+        val langs = if (hasKurdishScript) listOf("ckb", "en") else listOf("en")
+        val results = mutableListOf<KurdSearchResult>()
+        val seen = HashSet<String>()
+        for (lang in langs) {
+            try {
+                val url =
+                    "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encodedQuery&srlimit=6&utf8=&format=json"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "KURDBrowser/1.2 (https://kurdbrowser.org)")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    parseWikipediaSearchJson(resp.body?.string().orEmpty(), lang).forEach { item ->
+                        if (seen.add(item.url)) results.add(item)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return results.take(8)
     }
 
     companion object {
@@ -367,10 +488,88 @@ class KurdSearchService {
         private val rssLinkRegex = Regex("<link>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</link>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val rssDescRegex = Regex("<description>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</description>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val rssPubDateRegex = Regex("<pubDate>(.*?)</pubDate>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val rssSourceRegex = Regex("<source[^>]*>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</source>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val rssThumbRegex = Regex("""<media:thumbnail[^>]*url=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val djsLoadRegex = Regex("""DDG\.pageLayout\.load\(\s*['"]d['"]\s*,\s*(\[.*?])\s*\)""", setOf(RegexOption.DOT_MATCHES_ALL))
         private val tagStripRegex = Regex("<[^>]+>")
         private val whitespaceRegex = Regex("\\s+")
         private val numericEntityRegex = Regex("&#(x?)([0-9a-fA-F]+);")
+
+        fun isBotChallengeHtml(statusCode: Int, html: String): Boolean {
+            if (statusCode == 202 || statusCode == 403 || statusCode == 418 || statusCode == 429 || statusCode == 503) {
+                return true
+            }
+            val lower = html.lowercase()
+            return lower.contains("anomaly.js") ||
+                lower.contains("challenge-form") ||
+                lower.contains("bots use duckduckgo") ||
+                lower.contains("cc=botnet")
+        }
+
+        fun containsArabicOrKurdishScript(text: String): Boolean =
+            text.any { it in '\u0600'..'\u06FF' || it in '\u0750'..'\u077F' }
+
+        fun parseDdgDjsResults(raw: String): List<KurdSearchResult> {
+            if (raw.isBlank()) return emptyList()
+            return try {
+                val trimmed = raw.trim()
+                val arr = when {
+                    trimmed.startsWith("{") -> JSONObject(trimmed).optJSONArray("results")
+                    trimmed.startsWith("[") -> JSONArray(trimmed)
+                    else -> djsLoadRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { JSONArray(it) }
+                } ?: return emptyList()
+                buildList {
+                    val seen = HashSet<String>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val url = unwrapDuckDuckGoRedirect(item.optString("u").ifBlank { item.optString("c") }.trim())
+                        if (!url.startsWith("http")) continue
+                        if (url.contains("duckduckgo.com/y.js") || url.contains("ad_domain=")) continue
+                        if (!seen.add(url)) continue
+                        val title = cleanHtmlText(item.optString("t"))
+                        if (title.isBlank()) continue
+                        val snippet = cleanHtmlText(item.optString("a"))
+                        add(
+                            KurdSearchResult(
+                                title = title,
+                                url = url,
+                                displayDomain = extractDomainBreadcrumb(url),
+                                snippet = snippet
+                            )
+                        )
+                    }
+                }.take(20)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        fun parseWikipediaSearchJson(jsonText: String, lang: String): List<KurdSearchResult> {
+            if (jsonText.isBlank()) return emptyList()
+            return try {
+                val arr = JSONObject(jsonText).optJSONObject("query")?.optJSONArray("search") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val title = item.optString("title").trim()
+                        if (title.isBlank()) continue
+                        val slug = URLEncoder.encode(title.replace(' ', '_'), "UTF-8").replace("+", "%20")
+                        val url = "https://$lang.wikipedia.org/wiki/$slug"
+                        val snippet = cleanHtmlText(item.optString("snippet"))
+                        add(
+                            KurdSearchResult(
+                                title = title,
+                                url = url,
+                                displayDomain = "$lang.wikipedia.org › wiki",
+                                snippet = snippet
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
 
         fun extractVqdToken(html: String): String? =
             vqdRegex.find(html)?.groupValues?.getOrNull(1)
@@ -510,12 +709,13 @@ class KurdSearchService {
                 if (title.isBlank() || !url.startsWith("http")) return@mapNotNull null
                 val snippet = cleanHtmlText(rssDescRegex.find(block)?.groupValues?.getOrNull(1).orEmpty())
                 val pubDate = rssPubDateRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty().take(16)
+                val source = cleanHtmlText(rssSourceRegex.find(block)?.groupValues?.getOrNull(1).orEmpty()).ifBlank { defaultSource }
                 val thumb = rssThumbRegex.find(block)?.groupValues?.getOrNull(1)?.trim()
                 KurdNewsResult(
                     title = title,
                     url = url,
                     snippet = snippet,
-                    source = defaultSource,
+                    source = source,
                     imageUrl = thumb,
                     publishedLabel = pubDate
                 )

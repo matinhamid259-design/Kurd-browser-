@@ -8,6 +8,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Parcel
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -26,6 +28,7 @@ import android.webkit.WebViewDatabase
 import com.example.adblock.AdBlockerEngine
 import com.example.search.UrlResolver
 import com.example.storage.SitePermissionType
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 data class LinkContextAction(
@@ -53,6 +56,12 @@ class WebViewRegistry(
 ) {
     private val webViews = ConcurrentHashMap<String, WebView>()
     private val tabHosts = ConcurrentHashMap<String, String>()
+    private val lastRequestedUrls = ConcurrentHashMap<String, String>()
+    private val privateTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val restoredTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val tabStateDir: File by lazy {
+        File(appContext.filesDir, "tab_states").apply { mkdirs() }
+    }
     private val mobileUserAgent: String by lazy {
         runCatching { WebSettings.getDefaultUserAgent(appContext) }
             .getOrDefault("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
@@ -64,6 +73,7 @@ class WebViewRegistry(
         val wv = webViews[tabId] ?: return
         (wv.context as? MutableContextWrapper)?.baseContext = hostContext
         wv.onResume()
+        wv.resumeTimers()
     }
 
     fun detachHostContext(tabId: String) {
@@ -77,7 +87,10 @@ class WebViewRegistry(
     }
 
     fun resumeTab(tabId: String) {
-        webViews[tabId]?.onResume()
+        webViews[tabId]?.let {
+            it.onResume()
+            it.resumeTimers()
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -111,7 +124,7 @@ class WebViewRegistry(
                 allowFileAccess = false
                 allowContentAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                mediaPlaybackRequiresUserGesture = true
+                mediaPlaybackRequiresUserGesture = false
                 @Suppress("DEPRECATION")
                 saveFormData = !isPrivate
                 userAgentString = if (desktopMode) desktopUserAgent else mobileUserAgent
@@ -181,6 +194,9 @@ class WebViewRegistry(
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    if (!url.isNullOrBlank()) {
+                        lastRequestedUrls[tabId] = url
+                    }
                     runCatching { Uri.parse(url.orEmpty()).host }
                         .getOrNull()
                         ?.let { tabHosts[tabId] = it }
@@ -205,6 +221,8 @@ class WebViewRegistry(
                 }
 
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    lastRequestedUrls.remove(tabId)
+                    restoredTabIds.remove(tabId)
                     val crashedView = webViews.remove(tabId) ?: view
                     if (crashedView != null) {
                         (crashedView.parent as? ViewGroup)?.removeView(crashedView)
@@ -253,7 +271,12 @@ class WebViewRegistry(
                         }
                     }
                     if (types.isEmpty()) {
-                        request.deny()
+                        val protectedMedia = request.resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)
+                        if (protectedMedia && !isPrivate) {
+                            request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                        } else {
+                            request.deny()
+                        }
                         return
                     }
                     onSitePermissionRequested(origin, types) { granted ->
@@ -290,6 +313,11 @@ class WebViewRegistry(
         }
 
         webViews[tabId] = webView
+        if (isPrivate) {
+            privateTabIds.add(tabId)
+        } else {
+            privateTabIds.remove(tabId)
+        }
         return webView
     }
 
@@ -297,9 +325,32 @@ class WebViewRegistry(
         if (url == UrlResolver.HOME_URL || UrlResolver.isKurdSearchUrl(url)) return
         runCatching { Uri.parse(url).host }.getOrNull()?.let { tabHosts[tabId] = it }
         val webView = getOrCreateWebView(tabId, isPrivate, desktopMode)
-        if (webView.url != url) {
+        val alreadyLoaded = webView.url == url || lastRequestedUrls[tabId] == url
+        if (!alreadyLoaded) {
+            lastRequestedUrls[tabId] = url
+            restoredTabIds.add(tabId)
             webView.loadUrl(url)
         }
+    }
+
+    /**
+     * Safely attaches a restored/active tab URL without cancelling an in-flight load
+     * while WebView.url is still momentarily null during Compose recompositions.
+     */
+    fun ensureUrlLoaded(tabId: String, url: String, isPrivate: Boolean, webView: WebView) {
+        if (url == UrlResolver.HOME_URL || UrlResolver.isKurdSearchUrl(url)) return
+        val currentUrl = webView.url
+        if (!currentUrl.isNullOrBlank()) return
+        if (lastRequestedUrls[tabId] == url) return
+        if (!isPrivate && restoredTabIds.add(tabId)) {
+            if (restoreTabState(tabId, webView)) {
+                lastRequestedUrls[tabId] = webView.url ?: url
+                return
+            }
+        }
+        lastRequestedUrls[tabId] = url
+        runCatching { Uri.parse(url).host }.getOrNull()?.let { tabHosts[tabId] = it }
+        webView.loadUrl(url)
     }
 
     fun applyDesktopMode(webView: WebView, desktopMode: Boolean) {
@@ -333,6 +384,7 @@ class WebViewRegistry(
     }
 
     fun reload(tabId: String) {
+        lastRequestedUrls.remove(tabId)
         webViews[tabId]?.reload()
     }
 
@@ -374,8 +426,14 @@ class WebViewRegistry(
         }
     }
 
-    fun destroyTabWebView(tabId: String, isPrivate: Boolean) {
+    fun destroyTabWebView(tabId: String, isPrivate: Boolean, deleteSavedState: Boolean = true) {
         tabHosts.remove(tabId)
+        lastRequestedUrls.remove(tabId)
+        restoredTabIds.remove(tabId)
+        privateTabIds.remove(tabId)
+        if (deleteSavedState) {
+            deleteTabState(tabId)
+        }
         val wv = webViews.remove(tabId) ?: return
         (wv.parent as? ViewGroup)?.removeView(wv)
         (wv.context as? MutableContextWrapper)?.baseContext = appContext
@@ -388,6 +446,76 @@ class WebViewRegistry(
         }
         runCatching { wv.destroy() }
     }
+
+    fun saveAllNormalTabStates() {
+        webViews.forEach { (tabId, webView) ->
+            if (!privateTabIds.contains(tabId) && !webView.url.isNullOrBlank()) {
+                saveTabState(tabId, webView)
+            }
+        }
+    }
+
+    fun pruneTabStates(validNormalTabIds: Set<String>) {
+        runCatching {
+            val safeValid = validNormalTabIds.map { sanitizeTabFileName(it) }.toSet()
+            tabStateDir.listFiles()?.forEach { file ->
+                if (file.name.endsWith(".bin") && file.name.removeSuffix(".bin") !in safeValid) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private fun saveTabState(tabId: String, webView: WebView) {
+        runCatching {
+            val bundle = Bundle()
+            if (webView.saveState(bundle) != null) {
+                val parcel = Parcel.obtain()
+                try {
+                    bundle.writeToParcel(parcel, 0)
+                    val bytes = parcel.marshall()
+                    if (bytes.size <= 2 * 1024 * 1024) {
+                        tabStateFile(tabId).writeBytes(bytes)
+                    }
+                } finally {
+                    parcel.recycle()
+                }
+            }
+        }
+    }
+
+    private fun restoreTabState(tabId: String, webView: WebView): Boolean {
+        val file = tabStateFile(tabId)
+        if (!file.exists()) return false
+        return runCatching {
+            val bytes = file.readBytes()
+            val parcel = Parcel.obtain()
+            try {
+                parcel.unmarshall(bytes, 0, bytes.size)
+                parcel.setDataPosition(0)
+                val bundle = Bundle.CREATOR.createFromParcel(parcel)
+                webView.restoreState(bundle) != null
+            } finally {
+                parcel.recycle()
+            }
+        }.getOrElse {
+            runCatching { file.delete() }
+            false
+        }
+    }
+
+    private fun deleteTabState(tabId: String) {
+        runCatching {
+            val file = tabStateFile(tabId)
+            if (file.exists()) file.delete()
+        }
+    }
+
+    private fun tabStateFile(tabId: String): File =
+        File(tabStateDir, "${sanitizeTabFileName(tabId)}.bin")
+
+    private fun sanitizeTabFileName(tabId: String): String =
+        tabId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
 
     fun flushCookies() {
         runCatching {

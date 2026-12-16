@@ -2,9 +2,11 @@ package com.example.storage
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.localization.AppLanguage
@@ -12,11 +14,16 @@ import com.example.search.SearchEngine
 import com.example.tabs.ClosedTabRecord
 import com.example.theme.BrowserThemeConfig
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "kurd_browser_prefs")
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "kurd_browser_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class BrowserPreferences(
     val setupCompleted: Boolean = false,
@@ -61,7 +68,11 @@ class PreferencesRepository(private val context: Context) {
         val DEF_NOTIFICATIONS = stringPreferencesKey("def_notifications")
     }
 
-    val preferencesFlow: Flow<BrowserPreferences> = context.dataStore.data.map { prefs ->
+    val preferencesFlow: Flow<BrowserPreferences> = context.dataStore.data
+        .catch { cause ->
+            if (cause is IOException) emit(emptyPreferences()) else throw cause
+        }
+        .map { prefs ->
         val themes = BrowserThemeConfig.listFromJson(prefs[Keys.SAVED_THEMES_JSON])
         val activeId = prefs[Keys.ACTIVE_THEME_ID] ?: "kurd_default"
         BrowserPreferences(
@@ -230,6 +241,22 @@ class PreferencesRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.SAVED_THEMES_JSON] = BrowserThemeConfig.listToJson(BrowserThemeConfig.DefaultThemes)
             it[Keys.ACTIVE_THEME_ID] = "kurd_default"
+        }
+    }
+
+    suspend fun restoreAllPreferences(target: BrowserPreferences) {
+        context.dataStore.edit {
+            it[Keys.SETUP_COMPLETED] = target.setupCompleted
+            it[Keys.LANGUAGE] = target.language.code
+            it[Keys.SEARCH_ENGINE] = target.searchEngineId
+            it[Keys.AD_BLOCK_ENABLED] = target.adBlockEnabled
+            it[Keys.RECORD_HISTORY] = target.recordHistory
+            it[Keys.REMEMBER_SESSION] = target.rememberSessionOnClose
+            it[Keys.MINI_AI_SEARCH] = target.miniAiSearchEnabled
+            it[Keys.ACTIVE_THEME_ID] = target.activeThemeId
+            it[Keys.SAVED_THEMES_JSON] = BrowserThemeConfig.listToJson(target.savedThemes)
+            it[Keys.SAVED_CLOSED_TABS_JSON] = closedTabsToJson(target.savedClosedTabs)
+            it[Keys.AI_MEMORIES_JSON] = aiMemoriesToJson(target.aiMemories)
         }
     }
 }

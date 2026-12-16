@@ -5,6 +5,7 @@ import com.example.ai.KurdMiniAiService
 import com.example.localization.AppLanguage
 import com.example.localization.stringsFor
 import com.example.search.KurdSearchService
+import com.example.search.KurdSearchTab
 import com.example.search.SearchEngine
 import com.example.search.UrlResolver
 import com.example.storage.SavedTabEntity
@@ -169,5 +170,32 @@ class KurdBrowserUnitTest {
             KurdMiniAiService.extractRememberNote("Remember: math formula area of circle")
         )
         assertEquals(null, KurdMiniAiService.extractRememberNote("2+2"))
+    }
+
+    @Test
+    fun `kurd search detects bot challenge pages, kurdish script, rss source, and exposes websites tab`() {
+        assertTrue(KurdSearchTab.WEB in KurdSearchTab.entries)
+        assertTrue(KurdSearchService.isBotChallengeHtml(202, "<html></html>"))
+        assertTrue(KurdSearchService.isBotChallengeHtml(429, ""))
+        assertTrue(KurdSearchService.isBotChallengeHtml(200, "<script src='/anomaly.js'></script>"))
+        assertTrue(KurdSearchService.isBotChallengeHtml(200, "<form id='challenge-form'></form>"))
+        assertFalse(KurdSearchService.isBotChallengeHtml(200, "<html><body><a class='result__a'>OK</a></body></html>"))
+
+        assertTrue(KurdSearchService.containsArabicOrKurdishScript("هەولێر"))
+        assertFalse(KurdSearchService.containsArabicOrKurdishScript("Erbil Citadel"))
+
+        val googleNewsRss = """
+            <rss><channel>
+              <item>
+                <title>KURD Browser Launches Update</title>
+                <link>https://news.google.com/rss/articles/abc</link>
+                <source url="https://example.com">Example News</source>
+                <pubDate>Tue, 16 Dec 2026 08:00:00 GMT</pubDate>
+              </item>
+            </channel></rss>
+        """.trimIndent()
+        val parsed = KurdSearchService.parseRssNewsXml(googleNewsRss, "Google News")
+        assertEquals(1, parsed.size)
+        assertEquals("Example News", parsed.first().source)
     }
 }

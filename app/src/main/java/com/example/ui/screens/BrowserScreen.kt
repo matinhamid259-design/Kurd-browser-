@@ -717,11 +717,15 @@ fun BrowserScreen(
                                             (wv.parent as? ViewGroup)?.removeView(wv)
                                             container.removeAllViews()
                                             container.addView(wv)
+                                            wv.onResume()
+                                            wv.resumeTimers()
                                         }
-                                        wv.onResume()
-                                        if (wv.url.isNullOrBlank() && !activeTab.isHome && !activeTab.isKurdSearch) {
-                                            wv.loadUrl(activeTab.url)
-                                        }
+                                        webViewRegistry.ensureUrlLoaded(
+                                            tabId = activeTab.id,
+                                            url = activeTab.url,
+                                            isPrivate = activeTab.isPrivate,
+                                            webView = wv
+                                        )
                                     },
                                     onRelease = { container ->
                                         container.removeAllViews()

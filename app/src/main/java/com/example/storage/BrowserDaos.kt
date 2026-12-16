@@ -12,6 +12,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
     fun observeBookmarks(): Flow<List<BookmarkEntity>>
 
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    suspend fun getAllBookmarks(): List<BookmarkEntity>
+
     @Query("SELECT DISTINCT folderName FROM bookmarks ORDER BY folderName ASC")
     fun observeFolders(): Flow<List<String>>
 
@@ -39,7 +42,7 @@ interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY visitedAt DESC LIMIT 500")
     fun observeHistory(): Flow<List<HistoryEntity>>
 
-    @Query("SELECT * FROM history GROUP BY url ORDER BY MAX(visitedAt) DESC LIMIT 8")
+    @Query("SELECT * FROM history WHERE url NOT LIKE 'kurd://%' GROUP BY url ORDER BY MAX(visitedAt) DESC LIMIT 8")
     fun observeRecentUnique(): Flow<List<HistoryEntity>>
 
     @Insert
