@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
+import com.example.downloads.RealDownloadManager
 import com.example.localization.stringsFor
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.BrowserScreen
@@ -80,6 +81,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(RealDownloadManager.EXTRA_OPEN_DOWNLOADS, false) == true) {
+            val downloadId = intent.getLongExtra(RealDownloadManager.EXTRA_OPEN_DOWNLOAD_ID, -1L)
+            intent.removeExtra(RealDownloadManager.EXTRA_OPEN_DOWNLOADS)
+            if (downloadId > 0L) {
+                viewModel.openDownloadById(downloadId)
+            } else {
+                viewModel.navigateTo(BrowserDestination.DOWNLOADS)
+            }
+            return
+        }
         if (intent?.action == Intent.ACTION_VIEW) {
             val url = intent.dataString ?: return
             if (url.startsWith("http://", ignoreCase = true) ||
@@ -311,11 +322,7 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             onPause = viewModel.downloadManager::pauseDownload,
                             onResume = viewModel.downloadManager::resumeDownload,
                             onCancel = viewModel.downloadManager::cancelDownload,
-                            onOpen = { item ->
-                                if (!viewModel.downloadManager.openDownloadedFile(item)) {
-                                    viewModel.showToast("No app found to open ${item.fileName}")
-                                }
-                            },
+                            onOpen = viewModel::openDownload,
                             onDelete = viewModel.downloadManager::deleteDownloadRecord
                         )
 

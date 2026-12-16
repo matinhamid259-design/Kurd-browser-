@@ -3,7 +3,7 @@
 Original, ad-free-by-default cross-platform web browser for **Android (9+)**, **Windows 10/11**, and **iOS (iPhone)** with custom KURD branding, real platform web engines, tab management, private browsing, Theme Studio, English & Sorani Kurdish (RTL) support, and local-first privacy.
 
 ### Install on Android (APK — no coding, no ZIP)
-Open the **Releases** section on the right side of this GitHub repository and tap **`KURD-Browser-v1.3-android.apk`** (or the big download link at the top of the release notes). **Do not** tap `Source code (zip)` or `Source code (tar.gz)` — GitHub adds those automatically and they cannot be installed directly on Android.
+Open the **Releases** section on the right side of this GitHub repository and tap **`KURD-Browser-v1.4-android.apk`** (or the big download link at the top of the release notes). **Do not** tap `Source code (zip)` or `Source code (tar.gz)` — GitHub adds those automatically and they cannot be installed directly on Android.
 
 ---
 

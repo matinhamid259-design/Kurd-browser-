@@ -207,7 +207,10 @@ data class BrowserStrings(
     val webViewUnavailableBody: String,
     val webViewUpdateAction: String,
     val filePickerUnavailable: String,
-    val actionUnavailable: String
+    val actionUnavailable: String,
+    val installApp: String,
+    val installUnknownAppsPrompt: String,
+    val downloadReadyTapDownloads: String
 )
 
 val EnglishStrings = BrowserStrings(
@@ -415,7 +418,10 @@ val EnglishStrings = BrowserStrings(
     webViewUnavailableBody = "Android System WebView is updating, disabled, or missing on this device. Enable or update it to load websites.",
     webViewUpdateAction = "Update WebView",
     filePickerUnavailable = "No file picker app is available on this device",
-    actionUnavailable = "No compatible app found on this device"
+    actionUnavailable = "No compatible app found on this device",
+    installApp = "Install",
+    installUnknownAppsPrompt = "Turn on 'Allow from this source' for KURD Browser, then tap Install again",
+    downloadReadyTapDownloads = "Downloaded — open Downloads to view"
 )
 
 val SoraniKurdishStrings = BrowserStrings(
@@ -623,7 +629,10 @@ val SoraniKurdishStrings = BrowserStrings(
     webViewUnavailableBody = "Android System WebView لەسەر ئەم ئامێرە لە نوێکردنەوەدایە، ناچالاکە یان بوونی نییە. بۆ کردنەوەی ماڵپەڕەکان چالاکی بکە یان نوێی بکەرەوە.",
     webViewUpdateAction = "نوێکردنەوەی WebView",
     filePickerUnavailable = "هیچ ئەپێکی هەڵبژاردنی فایل لەسەر ئەم ئامێرە بەردەست نییە",
-    actionUnavailable = "هیچ ئەپێکی گونجاو لەسەر ئەم ئامێرە نەدۆزرایەوە"
+    actionUnavailable = "هیچ ئەپێکی گونجاو لەسەر ئەم ئامێرە نەدۆزرایەوە",
+    installApp = "دامەزراندن",
+    installUnknownAppsPrompt = "«ڕێگەدان لەم سەرچاوەیەوە» بۆ وێبگەڕی کورد چالاک بکە، پاشان دووبارە دامەزراندن دابگرە",
+    downloadReadyTapDownloads = "داگیرا — بچۆ بەشی داگیراوەکان"
 )
 
 fun stringsFor(language: AppLanguage): BrowserStrings = when (language) {

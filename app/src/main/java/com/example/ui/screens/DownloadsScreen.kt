@@ -21,13 +21,13 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.downloads.RealDownloadManager
 import com.example.localization.LocalBrowserStrings
 import com.example.storage.DownloadEntity
 import com.example.storage.DownloadStatus
@@ -109,7 +110,15 @@ fun DownloadsScreen(
                     }
 
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        onClick = {
+                            if (status == DownloadStatus.COMPLETED) onOpen(item)
+                        },
+                        enabled = status == DownloadStatus.COMPLETED,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurface
+                        ),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -199,8 +208,17 @@ fun DownloadsScreen(
                                         }
                                     }
                                     DownloadStatus.COMPLETED -> {
-                                        IconButton(onClick = { onOpen(item) }) {
-                                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = strings.openFile)
+                                        val isApk = RealDownloadManager.isApkFile(item.fileName, item.mimeType)
+                                        FilledTonalButton(
+                                            onClick = { onOpen(item) },
+                                            modifier = Modifier.testTag("download_open_btn_${item.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isApk) Icons.Rounded.Download else Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (isApk) strings.installApp else strings.openFile)
                                         }
                                         Spacer(modifier = Modifier.width(4.dp))
                                         IconButton(onClick = { onDelete(item) }) {

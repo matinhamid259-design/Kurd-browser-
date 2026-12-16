@@ -17,6 +17,7 @@ import com.example.ai.KurdMiniAiService
 import com.example.ai.KurdMiniAiState
 import com.example.auth.GoogleAuthManager
 import com.example.auth.GoogleProfileInfo
+import com.example.downloads.OpenDownloadResult
 import com.example.downloads.RealDownloadManager
 import com.example.engine.LinkContextAction
 import com.example.engine.WebViewRegistry
@@ -97,7 +98,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var isSessionRestored = false
     private val _isSessionReady = MutableStateFlow(false)
     val isInitialized: StateFlow<Boolean> = _isSessionReady.asStateFlow()
-    val downloadManager = RealDownloadManager(application, repository)
+    val downloadManager = RealDownloadManager(
+        context = application,
+        repository = repository,
+        onDownloadCompleted = { fileName, _ ->
+            val strings = stringsFor(currentPrefs.language)
+            showToast("$fileName — ${strings.downloadReadyTapDownloads}")
+        }
+    )
     val permissionManager = BrowserPermissionManager(repository)
     private val suggestionService = SearchSuggestionService()
     private val kurdSearchService = KurdSearchService()
@@ -1103,6 +1111,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             false
         }
         _isDefaultBrowser.value = confirmed
+    }
+
+    fun openDownload(item: DownloadEntity) {
+        val strings = stringsFor(currentPrefs.language)
+        when (downloadManager.openDownloadedFile(item)) {
+            OpenDownloadResult.OPENED -> Unit
+            OpenDownloadResult.NEEDS_INSTALL_PERMISSION -> showToast(strings.installUnknownAppsPrompt)
+            OpenDownloadResult.FAILED -> showToast("No app found to open ${item.fileName}")
+        }
+    }
+
+    fun openDownloadById(downloadId: Long) {
+        navigateTo(BrowserDestination.DOWNLOADS)
+        viewModelScope.launch {
+            val item = withContext(Dispatchers.IO) { repository.getDownload(downloadId) }
+            if (item != null && item.status == com.example.storage.DownloadStatus.COMPLETED.name) {
+                openDownload(item)
+            }
+        }
     }
 
     fun showToast(message: String) {

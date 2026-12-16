@@ -2,6 +2,7 @@ package com.example
 
 import com.example.adblock.AdBlockerEngine
 import com.example.ai.KurdMiniAiService
+import com.example.downloads.RealDownloadManager
 import com.example.engine.WebViewRegistry
 import com.example.localization.AppLanguage
 import com.example.localization.stringsFor
@@ -217,6 +218,30 @@ class KurdBrowserUnitTest {
         assertArrayEquals(
             arrayOf("*/*"),
             WebViewRegistry.normalizeAcceptTypes(arrayOf("image/*", "*/*")) { lookup[it] }
+        )
+    }
+
+    @Test
+    fun `download manager preserves apk extension and android package mime type`() {
+        assertTrue(RealDownloadManager.isApkFile("Game.APK", "application/octet-stream"))
+        assertTrue(RealDownloadManager.isApkFile("download.bin", RealDownloadManager.APK_MIME_TYPE))
+        assertFalse(RealDownloadManager.isApkFile("photo.jpg", "image/jpeg"))
+
+        assertEquals(
+            RealDownloadManager.APK_MIME_TYPE,
+            RealDownloadManager.resolveDownloadMimeType("app.apk", "application/octet-stream")
+        )
+        assertEquals(
+            RealDownloadManager.APK_MIME_TYPE,
+            RealDownloadManager.resolveDownloadMimeType("app.apk", "application/zip")
+        )
+        assertEquals(
+            "myapp.apk",
+            RealDownloadManager.normalizeApkFileName("myapp.apk.bin", "https://example.com/myapp.apk", null, "application/octet-stream")
+        )
+        assertEquals(
+            "myapp.apk",
+            RealDownloadManager.normalizeApkFileName("myapp.bin", "https://example.com/files/myapp.apk?token=1", null, "application/octet-stream")
         )
     }
 }
