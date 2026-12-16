@@ -17,11 +17,13 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses & install SDK 36.1
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platforms;android-36.1" "build-tools;36.1.0" || "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" || true
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           fi
       - name: Prepare Gradle wrapper and debug keystore

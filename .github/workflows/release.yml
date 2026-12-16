@@ -1,9 +1,11 @@
-name: Build & Publish KURD Browser Release
+name: Publish Android APK Release
 
 on:
   push:
     branches: [ main, master ]
     tags: [ 'v*' ]
+  release:
+    types: [ published ]
   workflow_dispatch:
 
 permissions:
@@ -14,12 +16,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android-release:
+  android-apk-release:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,28 +32,33 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDKMANAGER" ]; then
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n1 || true)"
+          fi
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
             "$SDKMANAGER" --install "platforms;android-36.1" "build-tools;36.1.0" || "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" || true
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Read app version
-        id: ver
-        run: |
-          VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "version=${VERSION:-1.2}" >> "$GITHUB_OUTPUT"
-
-      - name: Determine release tag
+      - name: Determine version, tag, and APK filename
         id: meta
         run: |
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION="${VERSION:-1.3}"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
           else
-            echo "tag=v${{ steps.ver.outputs.version }}" >> "$GITHUB_OUTPUT"
+            TAG="v${VERSION}"
           fi
+          APK_NAME="KURD-Browser-v${VERSION}-android.apk"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Build installable Android APK
+      - name: Build installable universal Android APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
@@ -62,7 +66,7 @@ jobs:
         run: |
           chmod +x gradlew
           mkdir -p release-files
-          VERSION="${{ steps.ver.outputs.version }}"
+          APK_NAME="${{ steps.meta.outputs.apk_name }}"
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "Building signed release APK..."
@@ -71,7 +75,7 @@ jobs:
               STORE_PASSWORD="$ANDROID_STORE_PASSWORD" \
               KEY_PASSWORD="$ANDROID_KEY_PASSWORD" \
               ./gradlew :app:assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk "release-files/KURD-Browser-v${VERSION}-android.apk"
+            cp app/build/outputs/apk/release/app-release.apk "release-files/${APK_NAME}"
           else
             echo "Building installable Android APK..."
             if [ -s debug.keystore.base64 ]; then
@@ -83,58 +87,60 @@ jobs:
                 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
             ./gradlew :app:assembleDebug --no-daemon --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk "release-files/KURD-Browser-v${VERSION}-android.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "release-files/${APK_NAME}"
           fi
 
-          (cd release-files && sha256sum *.apk > SHA256SUMS.txt)
+          test -s "release-files/${APK_NAME}"
+          ls -lh "release-files/${APK_NAME}"
 
-      - name: Upload Android APK workflow artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload raw APK artifact (not zipped)
+        uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
-          name: kurd-browser-android-apk
-          path: release-files/*.apk
+          path: release-files/${{ steps.meta.outputs.apk_name }}
+          archive: false
           if-no-files-found: error
 
-      - name: Publish Android APK to GitHub Releases
+      - name: Publish direct APK to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.ver.outputs.version }}"
-          cat > release-notes.md <<EOF
-          ## How to install KURD Browser (Android 9+)
-          1. Download **\`KURD-Browser-v${VERSION}-android.apk\`** below on your phone.
-          2. Tap the downloaded file and allow installing from your browser or Files app if Android asks.
-          3. Tap **Install** (or **Update** to keep your saved tabs, bookmarks, and settings).
+          VERSION="${{ steps.meta.outputs.version }}"
+          APK_NAME="${{ steps.meta.outputs.apk_name }}"
+          APK_PATH="release-files/${APK_NAME}"
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
 
-          > Built automatically by GitHub Actions — no coding needed.
+          cat > release-notes.md <<EOF
+          # [Download ${APK_NAME}](${DOWNLOAD_URL})
+
+          Tap the link above (or **\`${APK_NAME}\`** under **Assets** below) to download the direct Android **\`.apk\`** installer — works on all **Android 9+** devices.
+
+          > **Important:** Do **not** download \`Source code (zip)\` or \`Source code (tar.gz)\` — GitHub adds those automatically and they are not installable apps.
+
+          ### How to install on Android
+          1. Tap **Download ${APK_NAME}** above.
+          2. Open the downloaded **\`.apk\`** file and allow **Install unknown apps** if Android asks.
+          3. Tap **Install** (or **Update** to keep your saved tabs, bookmarks, and settings).
           EOF
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-files/* --clobber --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "KURD Browser $TAG" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            # Remove any previously uploaded .zip or .txt assets so only the .apk installer appears.
+            gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' 2>/dev/null \
+              | grep -E '\.(zip|txt)$' \
+              | while IFS= read -r old_asset; do
+                  [ -n "$old_asset" ] && gh release delete-asset "$TAG" "$old_asset" --yes --repo "${{ github.repository }}" || true
+                done || true
+            gh release upload "$TAG" "$APK_PATH" --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "KURD Browser ${TAG} (Android APK)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
-            gh release create "$TAG" release-files/* --target "${{ github.sha }}" --title "KURD Browser $TAG" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release create "$TAG" "$APK_PATH" --target "${{ github.sha }}" --title "KURD Browser ${TAG} (Android APK)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           fi
 
-  windows-attach:
-    runs-on: windows-latest
-    timeout-minutes: 15
-    continue-on-error: true
-    needs: [ android-release ]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
-      - name: Build and attach Windows zip
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $version = "${{ needs.android-release.outputs.version }}"
-          $tag = "${{ needs.android-release.outputs.tag }}"
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          dotnet publish windows/KurdBrowser.csproj -c Release -r win-x64 --self-contained false -o dist/windows
-          Compress-Archive -Path dist/windows/* -DestinationPath "dist/KURD-Browser-v${version}-windows-x64.zip" -Force
-          gh release upload "$tag" "dist/KURD-Browser-v${version}-windows-x64.zip" --clobber --repo "${{ github.repository }}"
+          {
+            echo "## KURD Browser ${TAG} is ready!"
+            echo ""
+            echo "**Direct APK download (not a ZIP):** [${APK_NAME}](${DOWNLOAD_URL})"
+            echo ""
+            echo "Or open the [Releases page](https://github.com/${{ github.repository }}/releases/tag/${TAG})."
+          } >> "$GITHUB_STEP_SUMMARY"
