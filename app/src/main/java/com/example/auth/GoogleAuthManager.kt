@@ -11,7 +11,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -65,6 +64,11 @@ object GoogleAuthManager {
             .onFailure { Log.w(TAG, "CredentialManager unavailable: ${it.message}") }
             .getOrNull()
 
+    private fun resolveDefaultWebClientId(context: Context): String? = runCatching {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId == 0) null else context.getString(resId).takeIf { it.isNotBlank() }
+    }.getOrNull()
+
     fun observeAuthState(): Flow<GoogleProfileInfo?> = callbackFlow {
         val auth = firebaseAuthOrNull()
         if (auth == null) {
@@ -97,11 +101,7 @@ object GoogleAuthManager {
             onComplete(null)
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            null
-        } ?: run {
+        val clientId = resolveDefaultWebClientId(context) ?: run {
             onComplete(null)
             return
         }
@@ -149,11 +149,7 @@ object GoogleAuthManager {
             onError(UNAVAILABLE_MESSAGE)
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            null
-        } ?: run {
+        val clientId = resolveDefaultWebClientId(context) ?: run {
             onError(UNAVAILABLE_MESSAGE)
             return
         }
