@@ -18,6 +18,7 @@ import com.example.auth.GoogleAuthManager
 import com.example.auth.GoogleProfileInfo
 import com.example.downloads.OpenDownloadResult
 import com.example.downloads.RealDownloadManager
+import com.example.engine.FileChooserCapabilities
 import com.example.engine.LinkContextAction
 import com.example.engine.WebViewRegistry
 import com.example.localization.AppLanguage
@@ -83,9 +84,17 @@ data class PendingExternalAppPrompt(
 )
 
 data class PendingFileChooser(
+    val requestId: Long,
     val callback: ValueCallback<Array<Uri>>,
     val acceptTypes: Array<String>,
-    val allowMultiple: Boolean
+    val allowMultiple: Boolean,
+    val captureEnabled: Boolean,
+    val capabilities: FileChooserCapabilities
+)
+
+data class PendingRuntimePermission(
+    val id: Long,
+    val permissions: List<String>
 )
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
@@ -170,8 +179,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
-    private val _runtimePermissionNeeded = MutableStateFlow<List<String>>(emptyList())
-    val runtimePermissionNeeded: StateFlow<List<String>> = _runtimePermissionNeeded.asStateFlow()
+    private val _runtimePermissionRequest = MutableStateFlow<PendingRuntimePermission?>(null)
+    val runtimePermissionRequest: StateFlow<PendingRuntimePermission?> = _runtimePermissionRequest.asStateFlow()
 
     private val _fullscreenVideoView = MutableStateFlow<View?>(null)
     val fullscreenVideoView: StateFlow<View?> = _fullscreenVideoView.asStateFlow()
@@ -192,7 +201,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isFootballLoading = MutableStateFlow(false)
     val isFootballLoading: StateFlow<Boolean> = _isFootballLoading.asStateFlow()
 
-    private var pendingRuntimePermissionAction: ((Boolean) -> Unit)? = null
+    private data class QueuedSitePermission(
+        val requestId: Long,
+        val origin: String,
+        val types: List<SitePermissionType>,
+        val onDecision: (Set<SitePermissionType>) -> Unit
+    )
+
+    private val permissionQueue = ArrayDeque<QueuedSitePermission>()
+    private var activePermissionRequest: QueuedSitePermission? = null
+    private var pendingRuntimeApprovedTypes: Set<SitePermissionType> = emptySet()
+    private var runtimePermissionSeq = 0L
+    private var fileChooserSeq = 0L
     private var suggestionJob: Job? = null
 
     val quickShortcuts: List<QuickShortcut> = listOf(
@@ -276,10 +296,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             val types = WebViewRegistry.normalizeAcceptTypes(params?.acceptTypes)
             val multiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-            _fileChooserRequest.value = PendingFileChooser(callback, types, multiple)
+            val captureEnabled = params?.isCaptureEnabled == true
+            val capabilities = WebViewRegistry.classifyFileChooser(types, captureEnabled)
+            _fileChooserRequest.value = PendingFileChooser(
+                requestId = ++fileChooserSeq,
+                callback = callback,
+                acceptTypes = types,
+                allowMultiple = multiple,
+                captureEnabled = captureEnabled,
+                capabilities = capabilities
+            )
         },
-        onSitePermissionRequested = { origin, types, onDecision ->
-            handleWebsitePermissionRequest(origin, types, onDecision)
+        onSitePermissionRequested = { requestId, origin, types, onDecision ->
+            handleWebsitePermissionRequest(requestId, origin, types, onDecision)
+        },
+        onSitePermissionCanceled = { requestId ->
+            cancelWebsitePermissionRequest(requestId)
         },
         onLongPressLink = { action ->
             _longPressLink.value = action
@@ -1000,75 +1032,154 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _longPressLink.value = null
     }
 
-    fun resolveRuntimePermissions(allGranted: Boolean) {
-        _runtimePermissionNeeded.value = emptyList()
-        pendingRuntimePermissionAction?.invoke(allGranted)
-        pendingRuntimePermissionAction = null
+    fun isAwaitingSystemDialog(): Boolean =
+        _runtimePermissionRequest.value != null || _fileChooserRequest.value != null
+
+    fun resolveRuntimePermissions(requestId: Long, results: Map<String, Boolean>) {
+        val pending = _runtimePermissionRequest.value ?: return
+        if (pending.id != requestId) return
+        _runtimePermissionRequest.value = null
+
+        val active = activePermissionRequest ?: return
+        val approved = pendingRuntimeApprovedTypes
+        val app = getApplication<Application>()
+        val actuallyGranted = LinkedHashSet<SitePermissionType>()
+        for (type in approved) {
+            val perm = manifestPermissionFor(type)
+            val isGranted = perm == null ||
+                results[perm] == true ||
+                runCatching { app.checkSelfPermission(perm) }.getOrDefault(PackageManager.PERMISSION_DENIED) ==
+                PackageManager.PERMISSION_GRANTED
+            if (isGranted) actuallyGranted.add(type)
+        }
+        val mediaDenied = approved.any {
+            (it == SitePermissionType.CAMERA || it == SitePermissionType.MICROPHONE) && it !in actuallyGranted
+        }
+        if (mediaDenied) {
+            showToast(stringsFor(currentPrefs.language).permissionDeniedInAndroid)
+        }
+        finishActivePermission(active, actuallyGranted)
     }
 
     private fun handleWebsitePermissionRequest(
+        requestId: Long,
         rawOrigin: String,
         types: List<SitePermissionType>,
-        onDecision: (Boolean) -> Unit
+        onDecision: (Set<SitePermissionType>) -> Unit
     ) {
         val origin = UrlResolver.extractOrigin(rawOrigin).ifBlank { rawOrigin }
+        val distinctTypes = types.distinct()
+        if (distinctTypes.isEmpty()) {
+            onDecision(emptySet())
+            return
+        }
         viewModelScope.launch {
-            val policy = permissionManager.checkEffectiveDecision(origin, types, currentPrefs)
-            when (policy) {
-                PermissionDecision.BLOCK -> onDecision(false)
-                PermissionDecision.ALLOW -> requestAndroidRuntimeIfNeeded(types, onDecision)
-                PermissionDecision.ASK -> {
-                    permissionManager.requestSitePrompt(
-                        PendingSitePermissionPrompt(
-                            origin = origin,
-                            requestedTypes = types,
-                            onResolve = { granted, rememberChoice ->
-                                permissionManager.dismissPrompt()
+            permissionQueue.addLast(QueuedSitePermission(requestId, origin, distinctTypes, onDecision))
+            processNextPermissionRequest()
+        }
+    }
+
+    private fun cancelWebsitePermissionRequest(requestId: Long) {
+        viewModelScope.launch {
+            permissionQueue.removeAll { it.requestId == requestId }
+            val active = activePermissionRequest
+            if (active != null && active.requestId == requestId) {
+                activePermissionRequest = null
+                pendingRuntimeApprovedTypes = emptySet()
+                permissionManager.dismissPrompt()
+                _runtimePermissionRequest.value = null
+                processNextPermissionRequest()
+            }
+        }
+    }
+
+    private fun processNextPermissionRequest() {
+        if (activePermissionRequest != null) return
+        val next = permissionQueue.removeFirstOrNull() ?: return
+        activePermissionRequest = next
+        viewModelScope.launch {
+            val partitioned = permissionManager.partitionDecisions(next.origin, next.types, currentPrefs)
+            if (activePermissionRequest !== next) return@launch
+            if (partitioned.ask.isEmpty()) {
+                if (partitioned.allowed.isEmpty()) {
+                    finishActivePermission(next, emptySet())
+                } else {
+                    requestAndroidRuntimeIfNeeded(next, partitioned.allowed)
+                }
+            } else {
+                permissionManager.requestSitePrompt(
+                    PendingSitePermissionPrompt(
+                        origin = next.origin,
+                        requestedTypes = partitioned.ask,
+                        onResolve = { granted, rememberChoice ->
+                            if (activePermissionRequest !== next) return@PendingSitePermissionPrompt
+                            permissionManager.dismissPrompt()
+                            viewModelScope.launch {
                                 if (rememberChoice) {
-                                    viewModelScope.launch {
-                                        val saved = if (granted) PermissionDecision.ALLOW else PermissionDecision.BLOCK
-                                        types.forEach { repository.setSitePermission(origin, it, saved) }
+                                    val saved = if (granted) PermissionDecision.ALLOW else PermissionDecision.BLOCK
+                                    withContext(NonCancellable) {
+                                        partitioned.ask.forEach { repository.setSitePermission(next.origin, it, saved) }
                                     }
                                 }
-                                if (granted) {
-                                    requestAndroidRuntimeIfNeeded(types, onDecision)
+                                if (activePermissionRequest !== next) return@launch
+                                val approved = if (granted) {
+                                    partitioned.allowed + partitioned.ask
                                 } else {
-                                    onDecision(false)
+                                    partitioned.allowed
+                                }
+                                if (approved.isEmpty()) {
+                                    finishActivePermission(next, emptySet())
+                                } else {
+                                    requestAndroidRuntimeIfNeeded(next, approved)
                                 }
                             }
-                        )
+                        }
                     )
-                }
+                )
             }
         }
     }
 
     private fun requestAndroidRuntimeIfNeeded(
-        types: List<SitePermissionType>,
-        onDecision: (Boolean) -> Unit
+        request: QueuedSitePermission,
+        approvedTypes: Set<SitePermissionType>
     ) {
-        val needed = buildList {
-            types.forEach { type ->
-                when (type) {
-                    SitePermissionType.CAMERA -> add(android.Manifest.permission.CAMERA)
-                    SitePermissionType.MICROPHONE -> add(android.Manifest.permission.RECORD_AUDIO)
-                    SitePermissionType.LOCATION -> add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-                    SitePermissionType.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        add(android.Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                }
-            }
-        }
         val app = getApplication<Application>()
-        val missing = needed.filter { perm ->
-            runCatching { app.checkSelfPermission(perm) }.getOrDefault(PackageManager.PERMISSION_DENIED) !=
-                PackageManager.PERMISSION_GRANTED
-        }
+        val missing = approvedTypes
+            .mapNotNull { manifestPermissionFor(it) }
+            .distinct()
+            .filter { perm ->
+                runCatching { app.checkSelfPermission(perm) }.getOrDefault(PackageManager.PERMISSION_DENIED) !=
+                    PackageManager.PERMISSION_GRANTED
+            }
         if (missing.isEmpty()) {
-            onDecision(true)
+            finishActivePermission(request, approvedTypes)
         } else {
-            pendingRuntimePermissionAction = onDecision
-            _runtimePermissionNeeded.value = missing
+            val id = ++runtimePermissionSeq
+            pendingRuntimeApprovedTypes = approvedTypes
+            _runtimePermissionRequest.value = PendingRuntimePermission(id = id, permissions = missing)
+        }
+    }
+
+    private fun finishActivePermission(
+        request: QueuedSitePermission,
+        grantedTypes: Set<SitePermissionType>
+    ) {
+        if (activePermissionRequest !== request) return
+        activePermissionRequest = null
+        pendingRuntimeApprovedTypes = emptySet()
+        runCatching { request.onDecision(grantedTypes) }
+        processNextPermissionRequest()
+    }
+
+    private fun manifestPermissionFor(type: SitePermissionType): String? = when (type) {
+        SitePermissionType.CAMERA -> android.Manifest.permission.CAMERA
+        SitePermissionType.MICROPHONE -> android.Manifest.permission.RECORD_AUDIO
+        SitePermissionType.LOCATION -> android.Manifest.permission.ACCESS_COARSE_LOCATION
+        SitePermissionType.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.Manifest.permission.POST_NOTIFICATIONS
+        } else {
+            null
         }
     }
 
@@ -1218,6 +1329,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        activePermissionRequest?.let { runCatching { it.onDecision(emptySet()) } }
+        activePermissionRequest = null
+        while (permissionQueue.isNotEmpty()) {
+            runCatching { permissionQueue.removeFirst().onDecision(emptySet()) }
+        }
+        _runtimePermissionRequest.value = null
+        permissionManager.dismissPrompt()
+        completeFileChooser(null)
         closePopupWebView()
         saveSessionSnapshotSync()
         (tabState.value.normalTabs + tabState.value.privateTabs).forEach {

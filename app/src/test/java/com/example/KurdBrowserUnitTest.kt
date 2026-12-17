@@ -1,7 +1,9 @@
 package com.example
 
+import android.webkit.PermissionRequest
 import com.example.adblock.AdBlockerEngine
 import com.example.downloads.RealDownloadManager
+import com.example.engine.FileCaptureKind
 import com.example.engine.WebViewRegistry
 import com.example.localization.AppLanguage
 import com.example.localization.stringsFor
@@ -10,6 +12,7 @@ import com.example.search.KurdSearchTab
 import com.example.search.SearchEngine
 import com.example.search.UrlResolver
 import com.example.storage.SavedTabEntity
+import com.example.storage.SitePermissionType
 import com.example.tabs.ClosedTabRecord
 import com.example.tabs.TabManager
 import org.junit.Assert.assertArrayEquals
@@ -255,5 +258,66 @@ class KurdBrowserUnitTest {
             "myapp.apk",
             RealDownloadManager.normalizeApkFileName("myapp.bin", "https://example.com/files/myapp.apk?token=1", null, "application/octet-stream")
         )
+    }
+
+    @Test
+    fun `camera and microphone permission resources, origin normalization, and file chooser capture classify accurately`() {
+        assertEquals("https://example.com", UrlResolver.extractOrigin("HTTPS://Example.COM:443/call"))
+        assertEquals("http://example.com", UrlResolver.extractOrigin("http://example.com:80/test"))
+        assertEquals("https://example.com:8443", UrlResolver.extractOrigin("https://example.com:8443/room"))
+
+        val both = arrayOf(
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE,
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE
+        )
+        assertArrayEquals(
+            both,
+            WebViewRegistry.resolveGrantedPermissionResources(
+                both,
+                setOf(SitePermissionType.CAMERA, SitePermissionType.MICROPHONE),
+                allowProtectedMedia = true
+            )
+        )
+        assertArrayEquals(
+            arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE),
+            WebViewRegistry.resolveGrantedPermissionResources(
+                both,
+                setOf(SitePermissionType.MICROPHONE),
+                allowProtectedMedia = true
+            )
+        )
+        assertArrayEquals(
+            emptyArray(),
+            WebViewRegistry.resolveGrantedPermissionResources(
+                both,
+                emptySet(),
+                allowProtectedMedia = true
+            )
+        )
+        assertArrayEquals(
+            emptyArray(),
+            WebViewRegistry.resolveGrantedPermissionResources(
+                arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID),
+                emptySet(),
+                allowProtectedMedia = false
+            )
+        )
+
+        val photoCapture = WebViewRegistry.classifyFileChooser(arrayOf("image/*"), captureEnabled = true)
+        assertEquals(FileCaptureKind.IMAGE, photoCapture.directCapture)
+        assertTrue(photoCapture.acceptsImage)
+
+        val videoCapture = WebViewRegistry.classifyFileChooser(arrayOf("video/*"), captureEnabled = true)
+        assertEquals(FileCaptureKind.VIDEO, videoCapture.directCapture)
+
+        val audioCapture = WebViewRegistry.classifyFileChooser(arrayOf("audio/*"), captureEnabled = true)
+        assertEquals(FileCaptureKind.AUDIO, audioCapture.directCapture)
+
+        val imagePick = WebViewRegistry.classifyFileChooser(arrayOf("image/*"), captureEnabled = false)
+        assertEquals(null, imagePick.directCapture)
+        assertTrue(imagePick.supportsAnyMediaCapture)
+
+        val pdfOnly = WebViewRegistry.classifyFileChooser(arrayOf("application/pdf"), captureEnabled = false)
+        assertFalse(pdfOnly.supportsAnyMediaCapture)
     }
 }

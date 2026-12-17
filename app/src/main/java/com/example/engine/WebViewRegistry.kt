@@ -10,6 +10,8 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.Parcel
 import android.util.Log
@@ -33,11 +35,28 @@ import com.example.search.UrlResolver
 import com.example.storage.SitePermissionType
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class LinkContextAction(
     val url: String,
     val isImage: Boolean
 )
+
+data class FileChooserCapabilities(
+    val acceptsImage: Boolean,
+    val acceptsVideo: Boolean,
+    val acceptsAudio: Boolean,
+    val directCapture: FileCaptureKind?
+) {
+    val supportsAnyMediaCapture: Boolean
+        get() = acceptsImage || acceptsVideo || acceptsAudio
+}
+
+enum class FileCaptureKind {
+    IMAGE,
+    VIDEO,
+    AUDIO
+}
 
 class WebViewRegistry(
     private val appContext: Context,
@@ -51,7 +70,13 @@ class WebViewRegistry(
     private val onDownloadRequested: (url: String, userAgent: String, contentDisposition: String?, mimeType: String?, contentLength: Long) -> Unit,
     private val onExternalAppRequested: (Intent, String) -> Unit,
     private val onFileChooserRequested: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Unit,
-    private val onSitePermissionRequested: (origin: String, types: List<SitePermissionType>, onDecision: (Boolean) -> Unit) -> Unit,
+    private val onSitePermissionRequested: (
+        requestId: Long,
+        origin: String,
+        types: List<SitePermissionType>,
+        onDecision: (Set<SitePermissionType>) -> Unit
+    ) -> Unit,
+    private val onSitePermissionCanceled: (requestId: Long) -> Unit = {},
     private val onLongPressLink: (LinkContextAction) -> Unit,
     private val onRenderProcessGone: (tabId: String) -> Unit,
     private val onShowCustomView: (view: View, callback: WebChromeClient.CustomViewCallback) -> Unit,
@@ -61,6 +86,9 @@ class WebViewRegistry(
     private val onClosePopupWebView: (webView: WebView) -> Unit,
     private val onPopupHostChanged: (hostLabel: String) -> Unit = {}
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val permissionRequestSeq = AtomicLong(0L)
+    private val activePermissionRequests = ConcurrentHashMap<Long, PermissionRequest>()
     private val webViews = ConcurrentHashMap<String, WebView>()
     private val tabHosts = ConcurrentHashMap<String, String>()
     private val lastRequestedUrls = ConcurrentHashMap<String, String>()
@@ -277,41 +305,18 @@ class WebViewRegistry(
                 }
 
                 override fun onPermissionRequest(request: PermissionRequest?) {
-                    if (request == null) return
-                    val origin = request.origin?.toString().orEmpty()
-                    val types = mutableListOf<SitePermissionType>()
-                    request.resources.forEach { res ->
-                        when (res) {
-                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> types.add(SitePermissionType.CAMERA)
-                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> types.add(SitePermissionType.MICROPHONE)
-                        }
-                    }
-                    if (types.isEmpty()) {
-                        val protectedMedia = request.resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)
-                        runCatching {
-                            if (protectedMedia && !isPrivate) {
-                                request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
-                            } else {
-                                request.deny()
-                            }
-                        }
-                        return
-                    }
-                    onSitePermissionRequested(origin, types) { granted ->
-                        runCatching {
-                            if (granted) request.grant(request.resources) else request.deny()
-                        }
-                    }
+                    handleWebPermissionRequest(this@apply, request, isPrivate)
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                    handleWebPermissionCanceled(request)
                 }
 
                 override fun onGeolocationPermissionsShowPrompt(
                     origin: String?,
                     callback: GeolocationPermissions.Callback?
                 ) {
-                    if (callback == null) return
-                    onSitePermissionRequested(origin.orEmpty(), listOf(SitePermissionType.LOCATION)) { granted ->
-                        runCatching { callback.invoke(origin, granted, false) }
-                    }
+                    handleGeolocationPrompt(origin, callback)
                 }
 
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -400,11 +405,15 @@ class WebViewRegistry(
             databaseEnabled = !isPrivate
             loadWithOverviewMode = true
             useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportZoom(true)
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
             allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mediaPlaybackRequiresUserGesture = false
             userAgentString = if (desktopMode) desktopUserAgent else mobileUserAgent
         }
         runCatching {
@@ -464,8 +473,98 @@ class WebViewRegistry(
                 onFileChooserRequested(filePathCallback, fileChooserParams)
                 return true
             }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                handleWebPermissionRequest(popup, request, isPrivate)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                handleWebPermissionCanceled(request)
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                handleGeolocationPrompt(origin, callback)
+            }
         }
         return popup
+    }
+
+    private fun handleWebPermissionRequest(
+        webView: WebView?,
+        request: PermissionRequest?,
+        isPrivate: Boolean
+    ) {
+        if (request == null) return
+        val runOnUi: () -> Unit = {
+            val resources = request.resources ?: emptyArray()
+            val types = LinkedHashSet<SitePermissionType>()
+            resources.forEach { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> types.add(SitePermissionType.CAMERA)
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> types.add(SitePermissionType.MICROPHONE)
+                }
+            }
+            if (types.isEmpty()) {
+                val granted = resolveGrantedPermissionResources(
+                    requestedResources = resources,
+                    grantedTypes = emptySet(),
+                    allowProtectedMedia = !isPrivate
+                )
+                runCatching {
+                    if (granted.isNotEmpty()) request.grant(granted) else request.deny()
+                }
+            } else {
+                val requestId = permissionRequestSeq.incrementAndGet()
+                activePermissionRequests[requestId] = request
+                val origin = request.origin?.toString().orEmpty()
+                onSitePermissionRequested(requestId, origin, types.toList()) { grantedTypes ->
+                    mainHandler.post {
+                        val active = activePermissionRequests.remove(requestId) ?: return@post
+                        val grantedResources = resolveGrantedPermissionResources(
+                            requestedResources = resources,
+                            grantedTypes = grantedTypes,
+                            allowProtectedMedia = !isPrivate
+                        )
+                        runCatching {
+                            if (grantedResources.isNotEmpty()) {
+                                // Ensure the WebView is awake if the Android permission dialog paused it.
+                                webView?.onResume()
+                                webView?.resumeTimers()
+                                active.grant(grantedResources)
+                            } else {
+                                active.deny()
+                            }
+                        }.onFailure { err ->
+                            Log.w(TAG, "Failed to resolve WebView PermissionRequest: ${err.message}")
+                        }
+                    }
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) runOnUi() else mainHandler.post(runOnUi)
+    }
+
+    private fun handleWebPermissionCanceled(request: PermissionRequest?) {
+        if (request == null) return
+        val matchedId = activePermissionRequests.entries.firstOrNull { it.value === request }?.key ?: return
+        activePermissionRequests.remove(matchedId)
+        onSitePermissionCanceled(matchedId)
+    }
+
+    private fun handleGeolocationPrompt(
+        origin: String?,
+        callback: GeolocationPermissions.Callback?
+    ) {
+        if (callback == null) return
+        val requestId = permissionRequestSeq.incrementAndGet()
+        onSitePermissionRequested(requestId, origin.orEmpty(), listOf(SitePermissionType.LOCATION)) { grantedTypes ->
+            mainHandler.post {
+                runCatching { callback.invoke(origin, SitePermissionType.LOCATION in grantedTypes, false) }
+            }
+        }
     }
 
     fun destroyPopupWebView(webView: WebView) {
@@ -814,6 +913,55 @@ class WebViewRegistry(
                 }
             }
             return if (resolved.isEmpty()) arrayOf("*/*") else resolved.toTypedArray()
+        }
+
+        fun resolveGrantedPermissionResources(
+            requestedResources: Array<String>,
+            grantedTypes: Set<SitePermissionType>,
+            allowProtectedMedia: Boolean
+        ): Array<String> {
+            val allowed = LinkedHashSet<String>()
+            for (resource in requestedResources) {
+                when (resource) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                        if (SitePermissionType.CAMERA in grantedTypes) allowed.add(resource)
+                    }
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                        if (SitePermissionType.MICROPHONE in grantedTypes) allowed.add(resource)
+                    }
+                    PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> {
+                        if (allowProtectedMedia) allowed.add(resource)
+                    }
+                }
+            }
+            return allowed.toTypedArray()
+        }
+
+        fun classifyFileChooser(
+            acceptTypes: Array<String>,
+            captureEnabled: Boolean
+        ): FileChooserCapabilities {
+            val normalized = normalizeAcceptTypes(acceptTypes)
+            val wildcard = normalized.any { it == "*/*" }
+            val acceptsImage = wildcard || normalized.any { it.startsWith("image/") }
+            val acceptsVideo = wildcard || normalized.any { it.startsWith("video/") }
+            val acceptsAudio = wildcard || normalized.any { it.startsWith("audio/") }
+            val directCapture = if (!captureEnabled) {
+                null
+            } else {
+                when {
+                    acceptsImage && !acceptsVideo && !acceptsAudio -> FileCaptureKind.IMAGE
+                    acceptsVideo && !acceptsImage && !acceptsAudio -> FileCaptureKind.VIDEO
+                    acceptsAudio && !acceptsImage && !acceptsVideo -> FileCaptureKind.AUDIO
+                    else -> null
+                }
+            }
+            return FileChooserCapabilities(
+                acceptsImage = acceptsImage,
+                acceptsVideo = acceptsVideo,
+                acceptsAudio = acceptsAudio,
+                directCapture = directCapture
+            )
         }
     }
 }

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
@@ -151,7 +152,8 @@ fun BrowserScreen(
     onConfirmExternalPrompt: () -> Unit,
     onDismissLongPressLink: () -> Unit,
     onDownloadUrl: (String) -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    onVoiceSearchClick: () -> Unit = {}
 ) {
     val strings = LocalBrowserStrings.current
     val themeConfig = LocalBrowserThemeConfig.current
@@ -244,7 +246,7 @@ fun BrowserScreen(
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .height(48.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .clickable {
                                 addressText = when {
@@ -318,10 +320,26 @@ fun BrowserScreen(
                                         onClick = {
                                             addressText = ""
                                             onClearSuggestions()
-                                        },
-                                        modifier = Modifier.size(28.dp)
+                                        }
                                     ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            isEditingUrl = false
+                                            onClearSuggestions()
+                                            focusManager.clearFocus()
+                                            onVoiceSearchClick()
+                                        },
+                                        modifier = Modifier.testTag("omnibox_voice_search_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Mic,
+                                            contentDescription = strings.voiceSearch,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
                                 }
                             } else {
@@ -682,7 +700,8 @@ fun BrowserScreen(
                                 },
                                 onOpenUrl = { url -> onNavigateInput(url) },
                                 onOpenInNewTab = { url -> onOpenNewTab(url, isPrivate, true) },
-                                onRefreshFootball = onRefreshFootball
+                                onRefreshFootball = onRefreshFootball,
+                                onVoiceSearchClick = onVoiceSearchClick
                             )
                         }
                         activeTab.isKurdSearch -> {

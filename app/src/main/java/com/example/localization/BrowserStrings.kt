@@ -206,7 +206,23 @@ data class BrowserStrings(
     val googleWebSignInNote: String,
     val googleWebSignOut: String,
     val googleWebManage: String,
-    val signInPopupTitle: String
+    val signInPopupTitle: String,
+    val voiceSearch: String,
+    val voiceSearchPrompt: String,
+    val voiceSearchUnavailable: String,
+    val chooserTitle: String,
+    val takePhoto: String,
+    val recordVideo: String,
+    val recordAudio: String,
+    val chooseFile: String,
+    val cameraUnavailable: String,
+    val audioRecorderUnavailable: String,
+    val permissionDeniedInAndroid: String,
+    val androidPermissionsTitle: String,
+    val androidPermissionGranted: String,
+    val androidPermissionDenied: String,
+    val grantPermissions: String,
+    val openAppSettings: String
 )
 
 val EnglishStrings = BrowserStrings(
@@ -413,7 +429,23 @@ val EnglishStrings = BrowserStrings(
     googleWebSignInNote = "Sign in on Google's web page once to stay logged in on YouTube, Gmail, Drive, and websites using \"Continue with Google\" across all normal tabs.",
     googleWebSignOut = "Sign out of Google on websites",
     googleWebManage = "Open Google Account",
-    signInPopupTitle = "Sign in"
+    signInPopupTitle = "Sign in",
+    voiceSearch = "Voice search",
+    voiceSearchPrompt = "Speak to search",
+    voiceSearchUnavailable = "Voice search is not available on this device",
+    chooserTitle = "Choose how to attach",
+    takePhoto = "Take photo",
+    recordVideo = "Record video",
+    recordAudio = "Record audio",
+    chooseFile = "Choose from files",
+    cameraUnavailable = "No camera app is available on this device",
+    audioRecorderUnavailable = "No audio recorder app found — choose a file instead",
+    permissionDeniedInAndroid = "Permission blocked. Enable Camera or Microphone for KURD Browser in Android Settings.",
+    androidPermissionsTitle = "Device Permissions",
+    androidPermissionGranted = "Allowed",
+    androidPermissionDenied = "Not allowed",
+    grantPermissions = "Allow now",
+    openAppSettings = "App Settings"
 )
 
 val SoraniKurdishStrings = BrowserStrings(
@@ -620,7 +652,23 @@ val SoraniKurdishStrings = BrowserStrings(
     googleWebSignInNote = "یەکجار لە پەڕەی گووگڵ بچۆژوورەوە بۆ ئەوەی لە YouTube و Gmail و درایڤ و ئەو ماڵپەڕانەی «بەردەوامبوون بە گووگڵ» بەکاردەهێنن لە هەموو تابە ئاساییەکاندا چوویتەژوورەوە بمێنیتەوە.",
     googleWebSignOut = "چوونەدەرەوە لە گووگڵ لە ماڵپەڕەکان",
     googleWebManage = "کردنەوەی هەژماری گووگڵ",
-    signInPopupTitle = "چوونەژوورەوە"
+    signInPopupTitle = "چوونەژوورەوە",
+    voiceSearch = "گەڕان بە دەنگ",
+    voiceSearchPrompt = "قسە بکە بۆ گەڕان",
+    voiceSearchUnavailable = "گەڕانی دەنگی لەسەر ئەم ئامێرە بەردەست نییە",
+    chooserTitle = "شێوازی هاوپێچکردن هەڵبژێرە",
+    takePhoto = "وێنەگرتن",
+    recordVideo = "تۆمارکردنی ڤیدیۆ",
+    recordAudio = "تۆمارکردنی دەنگ",
+    chooseFile = "هەڵبژاردن لە فایلەکان",
+    cameraUnavailable = "هیچ ئەپێکی کامێرا لەسەر ئەم ئامێرە بەردەست نییە",
+    audioRecorderUnavailable = "هیچ ئەپێکی تۆمارکردنی دەنگ نەدۆزرایەوە — فایلێک هەڵبژێرە",
+    permissionDeniedInAndroid = "مۆڵەت ڕاگیراوە. کامێرا یان مایکرۆفۆن بۆ وێبگەڕی کورد لە ڕێکخستنی ئەندرۆید چالاک بکە.",
+    androidPermissionsTitle = "مۆڵەتەکانی ئامێر",
+    androidPermissionGranted = "ڕێگەپێدراوە",
+    androidPermissionDenied = "ڕێگەپێنەدراوە",
+    grantPermissions = "ئێستا ڕێگە بدە",
+    openAppSettings = "ڕێکخستنی ئەپ"
 )
 
 fun stringsFor(language: AppLanguage): BrowserStrings = when (language) {

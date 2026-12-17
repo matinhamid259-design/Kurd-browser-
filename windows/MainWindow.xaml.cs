@@ -191,6 +191,18 @@ namespace KurdBrowser.Windows
                     }
                 };
 
+                core.PermissionRequested += (_, args) =>
+                {
+                    if (args.PermissionKind == CoreWebView2PermissionKind.Camera ||
+                        args.PermissionKind == CoreWebView2PermissionKind.Microphone ||
+                        args.PermissionKind == CoreWebView2PermissionKind.Geolocation ||
+                        args.PermissionKind == CoreWebView2PermissionKind.Notifications)
+                    {
+                        args.SavesInProfile = !tab.IsPrivate;
+                        args.State = CoreWebView2PermissionState.Default;
+                    }
+                };
+
                 core.DownloadStarting += (_, args) =>
                 {
                     var fullPath = args.ResultFilePath ?? string.Empty;

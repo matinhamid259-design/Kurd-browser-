@@ -1,9 +1,18 @@
 package com.example
 
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
+import android.speech.RecognizerIntent
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,24 +22,31 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import android.view.ViewGroup
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,25 +55,36 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
 import com.example.downloads.RealDownloadManager
+import com.example.engine.FileCaptureKind
+import com.example.localization.AppLanguage
 import com.example.localization.LocalBrowserStrings
 import com.example.localization.stringsFor
 import com.example.ui.screens.BookmarksScreen
@@ -70,6 +97,8 @@ import com.example.ui.screens.TabManagerScreen
 import com.example.ui.screens.ThemeStudioScreen
 import com.example.ui.theme.KurdBrowserTheme
 import com.example.ui.theme.LocalReducedMotion
+import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val viewModel: BrowserViewModel by viewModels()
@@ -153,7 +182,7 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
     val fileChooserRequest by viewModel.fileChooserRequest.collectAsStateWithLifecycle()
     val longPressLink by viewModel.longPressLink.collectAsStateWithLifecycle()
     val sitePermissionPrompt by viewModel.permissionManager.pendingPrompt.collectAsStateWithLifecycle()
-    val runtimePermissions by viewModel.runtimePermissionNeeded.collectAsStateWithLifecycle()
+    val runtimePermissionRequest by viewModel.runtimePermissionRequest.collectAsStateWithLifecycle()
     val isDefaultBrowser by viewModel.isDefaultBrowser.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val fullscreenVideoView by viewModel.fullscreenVideoView.collectAsStateWithLifecycle()
@@ -161,21 +190,36 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
     val popupHost by viewModel.popupHost.collectAsStateWithLifecycle()
     val isGoogleWebSignedIn by viewModel.isGoogleWebSignedIn.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeTabId = tabState.activeTab?.id
+    val currentPopup by rememberUpdatedState(popupWebView)
+    val currentLanguage by rememberUpdatedState(preferences.language)
+
     DisposableEffect(lifecycleOwner, activeTabId) {
         val observer = LifecycleEventObserver { _, event ->
             val id = activeTabId
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
-                    if (id != null) viewModel.webViewRegistry.pauseTab(id)
+                    // Save snapshot without calling WebView.onPause() so transparent Android
+                    // permission dialogs and overlays never freeze active camera/mic capture.
                     viewModel.saveSessionSnapshot()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     viewModel.saveSessionSnapshot()
+                    if (!viewModel.isAwaitingSystemDialog()) {
+                        if (id != null) viewModel.webViewRegistry.pauseTab(id)
+                        currentPopup?.let { runCatching { it.onPause() } }
+                    }
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (id != null) viewModel.webViewRegistry.resumeTab(id)
+                    currentPopup?.let {
+                        runCatching {
+                            it.onResume()
+                            it.resumeTimers()
+                        }
+                    }
                 }
                 else -> Unit
             }
@@ -184,35 +228,250 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val fileChooserLauncher = rememberLauncherForActivityResult(
+    var pendingRuntimeId by remember { mutableStateOf<Long?>(null) }
+    var pendingCaptureFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCapturePermCallback by remember { mutableStateOf<((Map<String, Boolean>) -> Unit)?>(null) }
+    var showMediaChooserForId by remember { mutableStateOf<Long?>(null) }
+
+    val openMultipleDocsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         viewModel.completeFileChooser(if (uris.isEmpty()) null else uris.toTypedArray())
     }
 
+    val openSingleDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        viewModel.completeFileChooser(uri?.let { arrayOf(it) })
+    }
+
+    val mediaCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val path = pendingCaptureFilePath
+        pendingCaptureFilePath = null
+        if (result.resultCode != Activity.RESULT_OK) {
+            if (path != null) runCatching { File(path).delete() }
+            viewModel.completeFileChooser(null)
+            return@rememberLauncherForActivityResult
+        }
+        val capturedUri: Uri? = path?.let { File(it) }
+            ?.takeIf { it.exists() && it.length() > 0L }
+            ?.let { file ->
+                runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }.getOrNull()
+            }
+            ?: result.data?.data
+        viewModel.completeFileChooser(capturedUri?.let { arrayOf(it) })
+    }
+
+    val capturePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { resultMap ->
+        val cb = pendingCapturePermCallback
+        pendingCapturePermCallback = null
+        cb?.invoke(resultMap)
+    }
+
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { resultMap ->
-        viewModel.resolveRuntimePermissions(resultMap.values.all { it })
-    }
-
-    LaunchedEffect(fileChooserRequest) {
-        val req = fileChooserRequest ?: return@LaunchedEffect
-        runCatching {
-            fileChooserLauncher.launch(req.acceptTypes)
-        }.onFailure {
-            viewModel.completeFileChooser(null)
-            viewModel.showToast(stringsFor(preferences.language).filePickerUnavailable)
+        val reqId = pendingRuntimeId ?: runtimePermissionRequest?.id
+        pendingRuntimeId = null
+        if (reqId != null) {
+            viewModel.resolveRuntimePermissions(reqId, resultMap)
         }
     }
 
-    LaunchedEffect(runtimePermissions) {
-        if (runtimePermissions.isNotEmpty()) {
-            runCatching {
-                runtimePermissionLauncher.launch(runtimePermissions.toTypedArray())
-            }.onFailure {
-                viewModel.resolveRuntimePermissions(false)
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { !it.isNullOrBlank() }
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                viewModel.navigateInput(spoken)
             }
+        }
+    }
+
+    fun startVoiceSearch() {
+        val strings = stringsFor(currentLanguage)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                if (currentLanguage == AppLanguage.SORANI_KURDISH) "ckb-IQ" else Locale.getDefault().toLanguageTag()
+            )
+            putExtra(RecognizerIntent.EXTRA_PROMPT, strings.voiceSearchPrompt)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching {
+            voiceSearchLauncher.launch(intent)
+        }.onFailure {
+            viewModel.showToast(strings.voiceSearchUnavailable)
+        }
+    }
+
+    fun launchDocumentPicker(req: PendingFileChooser) {
+        runCatching {
+            if (req.allowMultiple) {
+                openMultipleDocsLauncher.launch(req.acceptTypes)
+            } else {
+                openSingleDocLauncher.launch(req.acceptTypes)
+            }
+        }.onFailure {
+            viewModel.completeFileChooser(null)
+            viewModel.showToast(stringsFor(currentLanguage).filePickerUnavailable)
+        }
+    }
+
+    fun createTempCaptureFile(suffix: String): Pair<File, Uri> {
+        val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+        dir.listFiles()?.forEach { old ->
+            if (old.lastModified() < cutoff) runCatching { old.delete() }
+        }
+        val file = File.createTempFile("capture_", suffix, dir)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return file to uri
+    }
+
+    fun hasPermission(permission: String): Boolean =
+        runCatching { context.checkSelfPermission(permission) }.getOrDefault(PackageManager.PERMISSION_DENIED) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun ensurePermissionsAndRun(
+        toRequest: List<String>,
+        required: List<String>,
+        onResult: (granted: Boolean) -> Unit
+    ) {
+        val missing = toRequest.filterNot(::hasPermission)
+        if (missing.isEmpty()) {
+            onResult(true)
+            return
+        }
+        pendingCapturePermCallback = { map ->
+            val ok = required.all { perm -> map[perm] == true || hasPermission(perm) }
+            onResult(ok)
+        }
+        runCatching {
+            capturePermissionLauncher.launch(missing.toTypedArray())
+        }.onFailure {
+            pendingCapturePermCallback = null
+            onResult(false)
+        }
+    }
+
+    fun launchMediaCapture(req: PendingFileChooser, kind: FileCaptureKind) {
+        val strings = stringsFor(currentLanguage)
+        when (kind) {
+            FileCaptureKind.IMAGE -> {
+                ensurePermissionsAndRun(
+                    toRequest = listOf(Manifest.permission.CAMERA),
+                    required = listOf(Manifest.permission.CAMERA)
+                ) { granted ->
+                    if (!granted) {
+                        viewModel.showToast(strings.permissionDeniedInAndroid)
+                        launchDocumentPicker(req)
+                        return@ensurePermissionsAndRun
+                    }
+                    runCatching {
+                        val (file, uri) = createTempCaptureFile(".jpg")
+                        pendingCaptureFilePath = file.absolutePath
+                        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                            clipData = ClipData.newRawUri("capture", uri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        mediaCaptureLauncher.launch(intent)
+                    }.onFailure {
+                        pendingCaptureFilePath = null
+                        viewModel.showToast(strings.cameraUnavailable)
+                        launchDocumentPicker(req)
+                    }
+                }
+            }
+
+            FileCaptureKind.VIDEO -> {
+                ensurePermissionsAndRun(
+                    toRequest = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+                    required = listOf(Manifest.permission.CAMERA)
+                ) { granted ->
+                    if (!granted) {
+                        viewModel.showToast(strings.permissionDeniedInAndroid)
+                        launchDocumentPicker(req)
+                        return@ensurePermissionsAndRun
+                    }
+                    runCatching {
+                        val (file, uri) = createTempCaptureFile(".mp4")
+                        pendingCaptureFilePath = file.absolutePath
+                        val intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                            clipData = ClipData.newRawUri("capture", uri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        mediaCaptureLauncher.launch(intent)
+                    }.onFailure {
+                        pendingCaptureFilePath = null
+                        viewModel.showToast(strings.cameraUnavailable)
+                        launchDocumentPicker(req)
+                    }
+                }
+            }
+
+            FileCaptureKind.AUDIO -> {
+                ensurePermissionsAndRun(
+                    toRequest = listOf(Manifest.permission.RECORD_AUDIO),
+                    required = listOf(Manifest.permission.RECORD_AUDIO)
+                ) { granted ->
+                    if (!granted) {
+                        viewModel.showToast(strings.permissionDeniedInAndroid)
+                        launchDocumentPicker(req)
+                        return@ensurePermissionsAndRun
+                    }
+                    runCatching {
+                        pendingCaptureFilePath = null
+                        val intent = Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION)
+                        mediaCaptureLauncher.launch(intent)
+                    }.onFailure {
+                        viewModel.showToast(strings.audioRecorderUnavailable)
+                        launchDocumentPicker(req)
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(fileChooserRequest?.requestId) {
+        val req = fileChooserRequest
+        if (req == null) {
+            showMediaChooserForId = null
+            return@LaunchedEffect
+        }
+        val direct = req.capabilities.directCapture
+        when {
+            direct != null -> launchMediaCapture(req, direct)
+            req.capabilities.supportsAnyMediaCapture -> showMediaChooserForId = req.requestId
+            else -> launchDocumentPicker(req)
+        }
+    }
+
+    LaunchedEffect(runtimePermissionRequest?.id) {
+        val req = runtimePermissionRequest ?: return@LaunchedEffect
+        if (req.permissions.isEmpty()) {
+            viewModel.resolveRuntimePermissions(req.id, emptyMap())
+            return@LaunchedEffect
+        }
+        pendingRuntimeId = req.id
+        runCatching {
+            runtimePermissionLauncher.launch(req.permissions.toTypedArray())
+        }.onFailure {
+            pendingRuntimeId = null
+            viewModel.resolveRuntimePermissions(req.id, emptyMap())
         }
     }
 
@@ -299,7 +558,8 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             onConfirmExternalPrompt = { viewModel.confirmExternalApp(viewModel.getApplication()) },
                             onDismissLongPressLink = viewModel::dismissLongPressLink,
                             onDownloadUrl = { url -> viewModel.downloadManager.enqueueDownload(url) },
-                            onShowToast = viewModel::showToast
+                            onShowToast = viewModel::showToast,
+                            onVoiceSearchClick = ::startVoiceSearch
                         )
 
                         BrowserDestination.TABS -> TabManagerScreen(
@@ -512,6 +772,102 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                     }
                 }
             }
+            val activeChooser = fileChooserRequest
+            if (activeChooser != null && showMediaChooserForId == activeChooser.requestId) {
+                val strings = LocalBrowserStrings.current
+                AlertDialog(
+                    onDismissRequest = {
+                        showMediaChooserForId = null
+                        viewModel.completeFileChooser(null)
+                    },
+                    title = { Text(strings.chooserTitle) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (activeChooser.capabilities.acceptsImage) {
+                                MediaChooserOptionRow(
+                                    icon = Icons.Rounded.CameraAlt,
+                                    label = strings.takePhoto,
+                                    tag = "chooser_take_photo_btn",
+                                    onClick = {
+                                        showMediaChooserForId = null
+                                        launchMediaCapture(activeChooser, FileCaptureKind.IMAGE)
+                                    }
+                                )
+                            }
+                            if (activeChooser.capabilities.acceptsVideo) {
+                                MediaChooserOptionRow(
+                                    icon = Icons.Rounded.Videocam,
+                                    label = strings.recordVideo,
+                                    tag = "chooser_record_video_btn",
+                                    onClick = {
+                                        showMediaChooserForId = null
+                                        launchMediaCapture(activeChooser, FileCaptureKind.VIDEO)
+                                    }
+                                )
+                            }
+                            if (activeChooser.capabilities.acceptsAudio) {
+                                MediaChooserOptionRow(
+                                    icon = Icons.Rounded.Mic,
+                                    label = strings.recordAudio,
+                                    tag = "chooser_record_audio_btn",
+                                    onClick = {
+                                        showMediaChooserForId = null
+                                        launchMediaCapture(activeChooser, FileCaptureKind.AUDIO)
+                                    }
+                                )
+                            }
+                            MediaChooserOptionRow(
+                                icon = Icons.Rounded.FolderOpen,
+                                label = strings.chooseFile,
+                                tag = "chooser_pick_file_btn",
+                                onClick = {
+                                    showMediaChooserForId = null
+                                    launchDocumentPicker(activeChooser)
+                                }
+                            )
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                showMediaChooserForId = null
+                                viewModel.completeFileChooser(null)
+                            }
+                        ) {
+                            Text(strings.cancel)
+                        }
+                    }
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun MediaChooserOptionRow(
+    icon: ImageVector,
+    label: String,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(text = label, style = MaterialTheme.typography.bodyLarge)
     }
 }

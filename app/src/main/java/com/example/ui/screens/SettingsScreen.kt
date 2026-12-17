@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.app.role.RoleManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
@@ -132,10 +135,28 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) onImportBackup(uri) }
 
+    fun isOsGranted(permission: String): Boolean =
+        runCatching { context.checkSelfPermission(permission) }.getOrDefault(PackageManager.PERMISSION_DENIED) ==
+            PackageManager.PERMISSION_GRANTED
+
+    var hasCameraOsPermission by remember { mutableStateOf(isOsGranted(Manifest.permission.CAMERA)) }
+    var hasMicOsPermission by remember { mutableStateOf(isOsGranted(Manifest.permission.RECORD_AUDIO)) }
+
+    val devicePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasCameraOsPermission = isOsGranted(Manifest.permission.CAMERA)
+        hasMicOsPermission = isOsGranted(Manifest.permission.RECORD_AUDIO)
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) onRefreshDefaultBrowser()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshDefaultBrowser()
+                hasCameraOsPermission = isOsGranted(Manifest.permission.CAMERA)
+                hasMicOsPermission = isOsGranted(Manifest.permission.RECORD_AUDIO)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -436,11 +457,80 @@ fun SettingsScreen(
                                 }
                                 FilterChip(
                                     selected = currentDecision == decision,
-                                    onClick = { onDefaultPermissionChanged(type, decision) },
+                                    onClick = {
+                                        onDefaultPermissionChanged(type, decision)
+                                        if (decision == PermissionDecision.ALLOW) {
+                                            val osPerm = when (type) {
+                                                SitePermissionType.CAMERA -> Manifest.permission.CAMERA
+                                                SitePermissionType.MICROPHONE -> Manifest.permission.RECORD_AUDIO
+                                                SitePermissionType.LOCATION -> Manifest.permission.ACCESS_COARSE_LOCATION
+                                                SitePermissionType.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    Manifest.permission.POST_NOTIFICATIONS
+                                                } else {
+                                                    null
+                                                }
+                                            }
+                                            if (osPerm != null && !isOsGranted(osPerm)) {
+                                                runCatching { devicePermissionLauncher.launch(arrayOf(osPerm)) }
+                                            }
+                                        }
+                                    },
                                     label = { Text(dLabel, style = MaterialTheme.typography.labelSmall) }
                                 )
                             }
                         }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(strings.androidPermissionsTitle, style = MaterialTheme.typography.labelLarge)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${strings.permissionCamera}: ${if (hasCameraOsPermission) strings.androidPermissionGranted else strings.androidPermissionDenied} • " +
+                        "${strings.permissionMicrophone}: ${if (hasMicOsPermission) strings.androidPermissionGranted else strings.androidPermissionDenied}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (hasCameraOsPermission && hasMicOsPermission) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!hasCameraOsPermission || !hasMicOsPermission) {
+                        Button(
+                            onClick = {
+                                val missing = buildList {
+                                    if (!hasCameraOsPermission) add(Manifest.permission.CAMERA)
+                                    if (!hasMicOsPermission) add(Manifest.permission.RECORD_AUDIO)
+                                }
+                                if (missing.isNotEmpty()) {
+                                    runCatching { devicePermissionLauncher.launch(missing.toTypedArray()) }
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_grant_media_permissions_btn")
+                        ) {
+                            Text(strings.grantPermissions)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                            }
+                            runCatching { context.startActivity(intent) }
+                                .onFailure { onShowToast(strings.actionUnavailable) }
+                        },
+                        modifier = Modifier.testTag("settings_open_app_settings_btn")
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.openAppSettings)
                     }
                 }
 

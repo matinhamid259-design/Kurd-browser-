@@ -265,6 +265,8 @@ struct WebViewContainer: UIViewRepresentable {
                 store.isAuthPopupHost(host)
 
             if isPopupWindow {
+                configuration.allowsInlineMediaPlayback = true
+                configuration.mediaTypesRequiringUserActionForPlayback = []
                 configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
                 let popup = WKWebView(frame: .zero, configuration: configuration)
                 popup.customUserAgent = WebViewContainer.safariUserAgent
@@ -287,6 +289,16 @@ struct WebViewContainer: UIViewRepresentable {
                 }
             }
             return nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.prompt)
         }
 
         func webView(
@@ -353,6 +365,16 @@ final class PopupWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
         DispatchQueue.main.async { [weak self] in
             self?.store?.closePopupWebView()
         }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(.prompt)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

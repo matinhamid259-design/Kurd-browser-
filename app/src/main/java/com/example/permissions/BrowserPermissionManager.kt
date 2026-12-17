@@ -14,17 +14,25 @@ data class PendingSitePermissionPrompt(
     val onResolve: (granted: Boolean, rememberChoice: Boolean) -> Unit
 )
 
+data class PartitionedSitePermissions(
+    val allowed: Set<SitePermissionType>,
+    val ask: List<SitePermissionType>,
+    val blocked: Set<SitePermissionType>
+)
+
 class BrowserPermissionManager(private val repository: BrowserRepository) {
     private val _pendingPrompt = MutableStateFlow<PendingSitePermissionPrompt?>(null)
     val pendingPrompt: StateFlow<PendingSitePermissionPrompt?> = _pendingPrompt.asStateFlow()
 
-    suspend fun checkEffectiveDecision(
+    suspend fun partitionDecisions(
         origin: String,
         types: List<SitePermissionType>,
         prefs: BrowserPreferences
-    ): PermissionDecision {
-        var hasAsk = false
-        for (type in types) {
+    ): PartitionedSitePermissions {
+        val allowed = LinkedHashSet<SitePermissionType>()
+        val ask = ArrayList<SitePermissionType>()
+        val blocked = LinkedHashSet<SitePermissionType>()
+        for (type in types.distinct()) {
             val siteDecision = repository.getSitePermission(origin, type)
             val effective = siteDecision ?: when (type) {
                 SitePermissionType.CAMERA -> prefs.defaultCameraPermission
@@ -32,10 +40,23 @@ class BrowserPermissionManager(private val repository: BrowserRepository) {
                 SitePermissionType.LOCATION -> prefs.defaultLocationPermission
                 SitePermissionType.NOTIFICATIONS -> prefs.defaultNotificationPermission
             }
-            if (effective == PermissionDecision.BLOCK) return PermissionDecision.BLOCK
-            if (effective == PermissionDecision.ASK) hasAsk = true
+            when (effective) {
+                PermissionDecision.ALLOW -> allowed.add(type)
+                PermissionDecision.ASK -> ask.add(type)
+                PermissionDecision.BLOCK -> blocked.add(type)
+            }
         }
-        return if (hasAsk) PermissionDecision.ASK else PermissionDecision.ALLOW
+        return PartitionedSitePermissions(allowed = allowed, ask = ask, blocked = blocked)
+    }
+
+    suspend fun checkEffectiveDecision(
+        origin: String,
+        types: List<SitePermissionType>,
+        prefs: BrowserPreferences
+    ): PermissionDecision {
+        val partitioned = partitionDecisions(origin, types, prefs)
+        if (partitioned.blocked.isNotEmpty()) return PermissionDecision.BLOCK
+        return if (partitioned.ask.isNotEmpty()) PermissionDecision.ASK else PermissionDecision.ALLOW
     }
 
     fun requestSitePrompt(prompt: PendingSitePermissionPrompt) {

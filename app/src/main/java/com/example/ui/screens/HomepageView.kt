@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -77,6 +78,7 @@ fun HomepageView(
     onOpenUrl: (String) -> Unit,
     onOpenInNewTab: (String) -> Unit,
     onRefreshFootball: () -> Unit,
+    onVoiceSearchClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalBrowserStrings.current
@@ -201,6 +203,17 @@ fun HomepageView(
                                 contentDescription = strings.adBlockTitle,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onVoiceSearchClick,
+                            modifier = Modifier.testTag("homepage_voice_search_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = strings.voiceSearch,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }

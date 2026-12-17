@@ -108,9 +108,10 @@ object UrlResolver {
         if (url.isNullOrBlank()) return ""
         return try {
             val uri = URI(url)
-            val scheme = uri.scheme ?: return url
-            val host = uri.host ?: return url
-            val port = if (uri.port != -1) ":${uri.port}" else ""
+            val scheme = uri.scheme?.lowercase() ?: return url
+            val host = uri.host?.lowercase() ?: return url
+            val isDefaultPort = (scheme == "https" && uri.port == 443) || (scheme == "http" && uri.port == 80)
+            val port = if (uri.port != -1 && !isDefaultPort) ":${uri.port}" else ""
             "$scheme://$host$port"
         } catch (_: Exception) {
             url
