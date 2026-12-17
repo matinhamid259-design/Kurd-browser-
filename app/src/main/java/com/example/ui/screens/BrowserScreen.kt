@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -89,6 +91,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -183,6 +187,12 @@ fun BrowserScreen(
         }
     }
 
+    LaunchedEffect(activeTab?.id) {
+        isEditingUrl = false
+        showFindBar = false
+        onClearSuggestions()
+    }
+
     BackHandler(enabled = isEditingUrl || showFindBar || (activeTab != null && !activeTab.isHome)) {
         when {
             isEditingUrl -> {
@@ -202,13 +212,35 @@ fun BrowserScreen(
 
     val searchEngine = SearchEngine.fromId(preferences.searchEngineId)
 
+    val exitUrlEditing = {
+        isEditingUrl = false
+        onClearSuggestions()
+        focusManager.clearFocus()
+    }
+
+    val submitUrlEditing = {
+        val query = addressText
+        isEditingUrl = false
+        onClearSuggestions()
+        focusManager.clearFocus()
+        onNavigateInput(query)
+    }
+
     val toolbarBar = @Composable { isTop: Boolean ->
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isTop) Modifier.statusBarsPadding() else Modifier.navigationBarsPadding())
+                .then(
+                    if (isTop) {
+                        Modifier.statusBarsPadding()
+                    } else {
+                        Modifier
+                            .navigationBarsPadding()
+                            .imePadding()
+                    }
+                )
         ) {
             Column {
                 if (!isTop && activeTab != null && activeTab.isLoading) {
@@ -221,62 +253,33 @@ fun BrowserScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
-                    IconButton(
-                        onClick = { onGoBack() },
-                        enabled = activeTab != null && !activeTab.isHome,
-                        modifier = Modifier.testTag("nav_back_btn")
-                    ) {
-                        Icon(BrowserIcons.back(themeConfig.iconStyle), contentDescription = strings.back)
-                    }
-
-                    IconButton(
-                        onClick = onGoHome,
-                        modifier = Modifier.testTag("nav_home_btn")
-                    ) {
-                        Icon(BrowserIcons.home(themeConfig.iconStyle), contentDescription = strings.homepage)
-                    }
-
-                    // Omnibox
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable {
-                                addressText = when {
-                                    activeTab == null || activeTab.isHome -> ""
-                                    activeTab.isKurdSearch -> UrlResolver.extractKurdSearchQuery(activeTab.url)
-                                    else -> activeTab.url
-                                }
-                                isEditingUrl = true
-                            }
-                            .testTag("address_bar_box")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    if (isEditingUrl) {
+                        IconButton(
+                            onClick = exitUrlEditing,
+                            modifier = Modifier.testTag("address_edit_back_btn")
                         ) {
-                            Icon(
-                                imageVector = when {
-                                    isPrivate -> Icons.Rounded.VisibilityOff
-                                    activeTab?.url?.startsWith("https://") == true -> Icons.Rounded.Lock
-                                    else -> Icons.Rounded.Search
-                                },
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(BrowserIcons.back(themeConfig.iconStyle), contentDescription = strings.back)
+                        }
 
-                            if (isEditingUrl) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .padding(end = 4.dp)
+                                .testTag("address_bar_box")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 14.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 BasicTextField(
                                     value = addressText,
                                     onValueChange = {
@@ -290,14 +293,7 @@ fun BrowserScreen(
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = {
-                                            isEditingUrl = false
-                                            onClearSuggestions()
-                                            focusManager.clearFocus()
-                                            onNavigateInput(addressText)
-                                        }
-                                    ),
+                                    keyboardActions = KeyboardActions(onGo = { submitUrlEditing() }),
                                     modifier = Modifier
                                         .weight(1f)
                                         .focusRequester(urlFocusRequester)
@@ -320,16 +316,30 @@ fun BrowserScreen(
                                         onClick = {
                                             addressText = ""
                                             onClearSuggestions()
-                                        }
+                                        },
+                                        modifier = Modifier.testTag("address_clear_btn")
                                     ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = strings.close,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = submitUrlEditing,
+                                        modifier = Modifier.testTag("address_go_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Search,
+                                            contentDescription = strings.searchWith,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
                                 } else {
                                     IconButton(
                                         onClick = {
-                                            isEditingUrl = false
-                                            onClearSuggestions()
-                                            focusManager.clearFocus()
+                                            exitUrlEditing()
                                             onVoiceSearchClick()
                                         },
                                         modifier = Modifier.testTag("omnibox_voice_search_btn")
@@ -342,81 +352,143 @@ fun BrowserScreen(
                                         )
                                     }
                                 }
-                            } else {
-                                Text(
-                                    text = when {
-                                        activeTab == null || activeTab.isHome -> strings.searchOrEnterUrl
-                                        else -> activeTab.title.ifBlank { activeTab.url }
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (activeTab == null || activeTab.isHome) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (activeTab != null && !activeTab.isHome && activeTab.blockedAdsCount > 0) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { onGoBack() },
+                            enabled = activeTab != null && !activeTab.isHome,
+                            modifier = Modifier.testTag("nav_back_btn")
+                        ) {
+                            Icon(BrowserIcons.back(themeConfig.iconStyle), contentDescription = strings.back)
+                        }
+
+                        IconButton(
+                            onClick = onGoHome,
+                            modifier = Modifier.testTag("nav_home_btn")
+                        ) {
+                            Icon(BrowserIcons.home(themeConfig.iconStyle), contentDescription = strings.homepage)
+                        }
+
+                        // Omnibox
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable {
+                                    addressText = when {
+                                        activeTab == null || activeTab.isHome -> ""
+                                        activeTab.isKurdSearch -> UrlResolver.extractKurdSearchQuery(activeTab.url)
+                                        else -> activeTab.url
+                                    }
+                                    isEditingUrl = true
+                                }
+                                .testTag("address_bar_box")
+                        ) {
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                val showAdBadge = maxWidth >= 132.dp
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            isPrivate -> Icons.Rounded.VisibilityOff
+                                            activeTab?.url?.startsWith("https://") == true -> Icons.Rounded.Lock
+                                            else -> Icons.Rounded.Search
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = when {
+                                            activeTab == null || activeTab.isHome -> strings.searchOrEnterUrl
+                                            else -> activeTab.title.ifBlank { activeTab.url }
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (activeTab == null || activeTab.isHome) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (showAdBadge && activeTab != null && !activeTab.isHome && activeTab.blockedAdsCount > 0) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(10.dp)
                                         ) {
-                                            Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(12.dp))
-                                            Spacer(modifier = Modifier.width(2.dp))
-                                            Text("${activeTab.blockedAdsCount}", style = MaterialTheme.typography.labelSmall)
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(12.dp))
+                                                Spacer(modifier = Modifier.width(2.dp))
+                                                Text("${activeTab.blockedAdsCount}", style = MaterialTheme.typography.labelSmall)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (activeTab != null && !activeTab.isHome) {
+                        if (activeTab != null && !activeTab.isHome) {
+                            IconButton(
+                                onClick = onReloadOrStop,
+                                modifier = Modifier.testTag("nav_reload_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (activeTab.isLoading) Icons.Rounded.Close else BrowserIcons.refresh(themeConfig.iconStyle),
+                                    contentDescription = if (activeTab.isLoading) strings.stop else strings.reload
+                                )
+                            }
+                        }
+
+                        // Tab switcher counter pill (48dp touch target)
+                        val tabCount = if (isPrivate) tabState.privateTabCount else tabState.normalTabCount
                         IconButton(
-                            onClick = onReloadOrStop,
-                            modifier = Modifier.testTag("nav_reload_btn")
+                            onClick = { onNavigateTo(BrowserDestination.TABS) },
+                            modifier = Modifier
+                                .semantics { contentDescription = "${strings.tabs} ($tabCount)" }
+                                .testTag("tab_counter_btn")
                         ) {
-                            Icon(
-                                imageVector = if (activeTab.isLoading) Icons.Rounded.Close else BrowserIcons.refresh(themeConfig.iconStyle),
-                                contentDescription = if (activeTab.isLoading) strings.stop else strings.reload
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface),
+                                color = if (isPrivate) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = tabCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    // Tab switcher counter pill
-                    Surface(
-                        onClick = { onNavigateTo(BrowserDestination.TABS) },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface),
-                        color = if (isPrivate) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .size(width = 34.dp, height = 34.dp)
-                            .testTag("tab_counter_btn")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            val count = if (isPrivate) tabState.privateTabCount else tabState.normalTabCount
-                            Text(
-                                text = count.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Box {
-                        IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier.testTag("browser_menu_btn")
-                        ) {
-                            Icon(BrowserIcons.more(themeConfig.iconStyle), contentDescription = strings.settings)
-                        }
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("browser_menu_btn")
+                            ) {
+                                Icon(BrowserIcons.more(themeConfig.iconStyle), contentDescription = strings.settings)
+                            }
 
                         DropdownMenu(
                             expanded = showOverflowMenu,
@@ -536,6 +608,7 @@ fun BrowserScreen(
                                     onNavigateTo(BrowserDestination.SETTINGS)
                                 }
                             )
+                            }
                         }
                     }
                 }
@@ -597,10 +670,10 @@ fun BrowserScreen(
                                     onClick = { onSelectTab(tab.id) },
                                     color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.width(170.dp)
+                                    modifier = Modifier.width(204.dp)
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(start = 10.dp, end = 0.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (tab.faviconBitmap != null) {
@@ -621,17 +694,15 @@ fun BrowserScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         IconButton(
-                                            onClick = { onCloseTab(tab.id) },
-                                            modifier = Modifier.size(20.dp)
+                                            onClick = { onCloseTab(tab.id) }
                                         ) {
-                                            Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(14.dp))
+                                            Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
                                         }
                                     }
                                 }
                             }
                             IconButton(
-                                onClick = { onOpenNewTab("kurd://home", isPrivate, true) },
-                                modifier = Modifier.size(32.dp)
+                                onClick = { onOpenNewTab("kurd://home", isPrivate, true) }
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = strings.newTab, modifier = Modifier.size(18.dp))
                             }
@@ -931,8 +1002,17 @@ fun BrowserScreen(
                 Column {
                     Text("${prompt.origin} ${strings.sitePermissionDialogBody} $permLabels")
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = rememberChoice, onCheckedChange = { rememberChoice = it })
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { rememberChoice = !rememberChoice }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = rememberChoice, onCheckedChange = null)
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(strings.save, style = MaterialTheme.typography.bodySmall)
                     }
                 }

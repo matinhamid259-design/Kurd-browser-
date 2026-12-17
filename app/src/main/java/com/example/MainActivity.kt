@@ -648,12 +648,21 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                 }
             }
 
+            val isBottomToolbarVisible = preferences.setupCompleted &&
+                destination == BrowserDestination.BROWSER &&
+                preferences.activeTheme.toolbarPosition == com.example.theme.ToolbarPosition.BOTTOM
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(androidx.compose.ui.Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(16.dp)
+                    .imePadding()
+                    .padding(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = if (isBottomToolbarVisible) 76.dp else 16.dp
+                    )
             )
 
             fullscreenVideoView?.let { customView ->

@@ -180,7 +180,7 @@ fun HomepageView(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 18.dp),
+                            .padding(start = 18.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -198,12 +198,14 @@ fun HomepageView(
                             modifier = Modifier.weight(1f)
                         )
                         if (adBlockEnabled) {
+                            Spacer(modifier = Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.Rounded.Shield,
                                 contentDescription = strings.adBlockTitle,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
                             )
+                            Spacer(modifier = Modifier.width(2.dp))
                         }
                         IconButton(
                             onClick = onVoiceSearchClick,
@@ -303,9 +305,7 @@ fun HomepageView(
                     )
                     IconButton(
                         onClick = onRefreshFootball,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("homepage_football_refresh")
+                        modifier = Modifier.testTag("homepage_football_refresh")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,

@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -227,7 +228,12 @@ fun ThemeStudioScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(
+                                start = 12.dp,
+                                end = if (theme.isBuiltIn) 12.dp else 4.dp,
+                                top = if (theme.isBuiltIn) 10.dp else 2.dp,
+                                bottom = if (theme.isBuiltIn) 10.dp else 2.dp
+                            ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -245,16 +251,14 @@ fun ThemeStudioScreen(
                                         themeNameInput = theme.name
                                         draft = theme
                                         showNameDialog = true
-                                    },
-                                    modifier = Modifier.size(24.dp)
+                                    }
                                 ) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = strings.rename, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Edit, contentDescription = strings.rename, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(
-                                    onClick = { onDeleteTheme(theme.id) },
-                                    modifier = Modifier.size(24.dp)
+                                    onClick = { onDeleteTheme(theme.id) }
                                 ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = strings.delete, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Delete, contentDescription = strings.delete, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -292,6 +296,7 @@ fun ThemeStudioScreen(
                     val selected = draft.accentColorHex == hex
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(40.dp)
                             .clip(CircleShape)
                             .background(Color(hex))
@@ -338,7 +343,7 @@ fun ThemeStudioScreen(
 
             // Toolbar Placement
             Text(strings.toolbarPosition, style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = draft.toolbarPosition == ToolbarPosition.TOP,
                     onClick = {
@@ -361,7 +366,7 @@ fun ThemeStudioScreen(
 
             // Tab Appearance
             Text(strings.tabAppearance, style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TabAppearanceStyle.entries.forEach { style ->
                     FilterChip(
                         selected = draft.tabStyle == style,
@@ -377,7 +382,7 @@ fun ThemeStudioScreen(
 
             // Icon Style
             Text(strings.iconStyle, style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BrowserIconStyle.entries.forEach { iconStyle ->
                     FilterChip(
                         selected = draft.iconStyle == iconStyle,

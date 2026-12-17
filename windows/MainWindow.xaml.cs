@@ -639,6 +639,7 @@ namespace KurdBrowser.Windows
             BtnHome.Background = surface;
             BtnBookmark.Background = surface;
             BtnLangToggle.Background = surface;
+            BtnCloseSidePanel.Foreground = fg;
 
             RenderTabStrip();
             RenderBookmarkBar();

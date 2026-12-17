@@ -327,14 +327,21 @@ fun TabManagerScreen(
                                 }
                             }
 
+                            val sessionIdx = sessionTabs.indexOfFirst { it.id == tab.id }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
                             ) {
-                                IconButton(onClick = { onMoveTab(tab.id, -1) }) {
+                                IconButton(
+                                    onClick = { onMoveTab(tab.id, -1) },
+                                    enabled = sessionIdx > 0
+                                ) {
                                     Icon(Icons.Rounded.ArrowUpward, contentDescription = strings.moveUp, modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onMoveTab(tab.id, 1) }) {
+                                IconButton(
+                                    onClick = { onMoveTab(tab.id, 1) },
+                                    enabled = sessionIdx in 0 until sessionTabs.lastIndex
+                                ) {
                                     Icon(Icons.Rounded.ArrowDownward, contentDescription = strings.moveDown, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = {
@@ -363,7 +370,14 @@ fun TabManagerScreen(
                     value = groupInput,
                     onValueChange = { groupInput = it },
                     label = { Text(strings.groupName) },
-                    singleLine = true
+                    singleLine = true,
+                    trailingIcon = {
+                        if (groupInput.isNotEmpty()) {
+                            IconButton(onClick = { groupInput = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                 )
             },
             confirmButton = {
@@ -376,10 +390,9 @@ fun TabManagerScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    onAssignGroup(target.id, null)
                     groupEditTab = null
                 }) {
-                    Text(strings.close)
+                    Text(strings.cancel)
                 }
             }
         )

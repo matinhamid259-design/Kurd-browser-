@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.app.role.RoleManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -73,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -135,18 +139,60 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) onImportBackup(uri) }
 
+    val hostActivity = remember(context) { context.findHostActivity() }
+
+    fun openAppPermissionSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure { onShowToast(strings.actionUnavailable) }
+    }
+
     fun isOsGranted(permission: String): Boolean =
         runCatching { context.checkSelfPermission(permission) }.getOrDefault(PackageManager.PERMISSION_DENIED) ==
             PackageManager.PERMISSION_GRANTED
 
     var hasCameraOsPermission by remember { mutableStateOf(isOsGranted(Manifest.permission.CAMERA)) }
     var hasMicOsPermission by remember { mutableStateOf(isOsGranted(Manifest.permission.RECORD_AUDIO)) }
+    var pendingPermRationaleBefore by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var openSettingsIfSuppressed by remember { mutableStateOf(false) }
 
     val devicePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { results ->
         hasCameraOsPermission = isOsGranted(Manifest.permission.CAMERA)
         hasMicOsPermission = isOsGranted(Manifest.permission.RECORD_AUDIO)
+        val rationaleBefore = pendingPermRationaleBefore
+        val shouldOpenSettings = openSettingsIfSuppressed
+        pendingPermRationaleBefore = emptyMap()
+        openSettingsIfSuppressed = false
+        val deniedPerms = results.keys.filter { !isOsGranted(it) }
+        if (deniedPerms.isNotEmpty() && hostActivity != null) {
+            val suppressed = deniedPerms.all { perm ->
+                rationaleBefore[perm] != true &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(hostActivity, perm)
+            }
+            if (suppressed) {
+                onShowToast(strings.permissionDeniedInAndroid)
+                if (shouldOpenSettings) openAppPermissionSettings()
+            }
+        }
+    }
+
+    fun requestOsPermissions(permissions: List<String>, redirectToSettingsIfSuppressed: Boolean) {
+        if (permissions.isEmpty()) return
+        pendingPermRationaleBefore = permissions.associateWith { perm ->
+            hostActivity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, perm) } ?: false
+        }
+        openSettingsIfSuppressed = redirectToSettingsIfSuppressed
+        runCatching { devicePermissionLauncher.launch(permissions.toTypedArray()) }
+            .onFailure {
+                pendingPermRationaleBefore = emptyMap()
+                openSettingsIfSuppressed = false
+                onShowToast(strings.permissionDeniedInAndroid)
+                if (redirectToSettingsIfSuppressed) openAppPermissionSettings()
+            }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -308,7 +354,10 @@ fun SettingsScreen(
 
             // Language (English / Sorani Kurdish)
             SettingsCard(title = strings.language) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AppLanguage.entries.forEach { lang ->
                         FilterChip(
                             selected = preferences.language == lang,
@@ -439,16 +488,21 @@ fun SettingsScreen(
                         SitePermissionType.LOCATION -> strings.permissionLocation
                         SitePermissionType.NOTIFICATIONS -> strings.permissionNotifications
                     }
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             PermissionDecision.entries.forEach { decision ->
                                 val dLabel = when (decision) {
                                     PermissionDecision.ALLOW -> strings.permissionAllow
@@ -471,7 +525,7 @@ fun SettingsScreen(
                                                 }
                                             }
                                             if (osPerm != null && !isOsGranted(osPerm)) {
-                                                runCatching { devicePermissionLauncher.launch(arrayOf(osPerm)) }
+                                                requestOsPermissions(listOf(osPerm), redirectToSettingsIfSuppressed = false)
                                             }
                                         }
                                     },
@@ -509,9 +563,7 @@ fun SettingsScreen(
                                     if (!hasCameraOsPermission) add(Manifest.permission.CAMERA)
                                     if (!hasMicOsPermission) add(Manifest.permission.RECORD_AUDIO)
                                 }
-                                if (missing.isNotEmpty()) {
-                                    runCatching { devicePermissionLauncher.launch(missing.toTypedArray()) }
-                                }
+                                requestOsPermissions(missing, redirectToSettingsIfSuppressed = true)
                             },
                             modifier = Modifier.testTag("settings_grant_media_permissions_btn")
                         ) {
@@ -519,13 +571,7 @@ fun SettingsScreen(
                         }
                     }
                     OutlinedButton(
-                        onClick = {
-                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.fromParts("package", context.packageName, null)
-                            }
-                            runCatching { context.startActivity(intent) }
-                                .onFailure { onShowToast(strings.actionUnavailable) }
-                        },
+                        onClick = ::openAppPermissionSettings,
                         modifier = Modifier.testTag("settings_open_app_settings_btn")
                     ) {
                         Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -620,6 +666,12 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }
 
 @Composable

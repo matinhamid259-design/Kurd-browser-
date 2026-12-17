@@ -163,7 +163,7 @@
             <Border x:Name="SidePanel" Grid.Column="1" Width="320" Visibility="Collapsed" Background="#1A2236" BorderBrush="#334155" BorderThickness="1,0,0,0" Padding="12">
                 <DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <Button DockPanel.Dock="Right" Content="&#x2715;" Width="28" Height="28" Click="OnCloseSidePanelClick" Style="{StaticResource ToolbarButton}" Background="Transparent"/>
+                        <Button x:Name="BtnCloseSidePanel" DockPanel.Dock="Right" Content="&#x2715;" Width="28" Height="28" Click="OnCloseSidePanelClick" Style="{StaticResource ToolbarButton}" Background="Transparent"/>
                         <TextBlock x:Name="SidePanelTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </DockPanel>
                     <Button x:Name="BtnSideAction"

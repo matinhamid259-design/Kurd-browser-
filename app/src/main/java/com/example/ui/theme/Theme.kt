@@ -1,6 +1,12 @@
 package com.example.ui.theme
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Color as AndroidColor
 import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -8,6 +14,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -24,16 +31,18 @@ import com.example.theme.ThemePreset
 val LocalBrowserThemeConfig = staticCompositionLocalOf { BrowserThemeConfig.DefaultThemes.first() }
 val LocalReducedMotion = staticCompositionLocalOf { false }
 
+private fun isEffectiveDark(config: BrowserThemeConfig, isSystemDark: Boolean, isPrivateMode: Boolean): Boolean = when {
+    isPrivateMode -> true
+    config.preset == ThemePreset.LIGHT -> false
+    config.preset == ThemePreset.DARK ||
+        config.preset == ThemePreset.MIDNIGHT ||
+        config.preset == ThemePreset.PURPLE -> true
+    else -> isSystemDark
+}
+
 fun buildColorScheme(config: BrowserThemeConfig, isSystemDark: Boolean, isPrivateMode: Boolean): ColorScheme {
     val accent = if (isPrivateMode) PrivateAccent else Color(config.accentColorHex)
-    val effectiveDark = when {
-        isPrivateMode -> true
-        config.preset == ThemePreset.LIGHT -> false
-        config.preset == ThemePreset.DARK ||
-            config.preset == ThemePreset.MIDNIGHT ||
-            config.preset == ThemePreset.PURPLE -> true
-        else -> isSystemDark
-    }
+    val effectiveDark = isEffectiveDark(config, isSystemDark, isPrivateMode)
 
     if (isPrivateMode) {
         return darkColorScheme(
@@ -136,8 +145,20 @@ fun KurdBrowserTheme(
 ) {
     val context = LocalContext.current
     val isSystemDark = isSystemInDarkTheme()
+    val effectiveDark = isEffectiveDark(themeConfig, isSystemDark, isPrivateMode)
     val colorScheme = remember(themeConfig, isSystemDark, isPrivateMode) {
         buildColorScheme(themeConfig, isSystemDark, isPrivateMode)
+    }
+    SideEffect {
+        val activity = context.findComponentActivity() ?: return@SideEffect
+        val style = if (effectiveDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        runCatching {
+            activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        }
     }
     val reducedMotion = remember(context) {
         try {
@@ -166,4 +187,10 @@ fun KurdBrowserTheme(
             content = content
         )
     }
+}
+
+private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext.findComponentActivity()
+    else -> null
 }
