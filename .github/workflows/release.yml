@@ -1,4 +1,4 @@
-name: Publish Android APK Release
+name: Publish Android APK & Windows EXE Release
 
 on:
   push:
@@ -16,9 +16,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android-apk-release:
+  android-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      apk_name: ${{ steps.meta.outputs.apk_name }}
+      exe_name: ${{ steps.meta.outputs.exe_name }}
     steps:
       - uses: actions/checkout@v5
 
@@ -54,16 +59,12 @@ jobs:
           else
             echo "::warning::sdkmanager not found under $SDK_ROOT"
           fi
-          echo "Installed platforms:"
-          ls -1 "$SDK_ROOT/platforms" 2>/dev/null || true
-          echo "Installed build-tools:"
-          ls -1 "$SDK_ROOT/build-tools" 2>/dev/null || true
 
-      - name: Determine version, tag, and APK filename
+      - name: Determine version, tag, and filenames
         id: meta
         run: |
           VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
-          VERSION="${VERSION:-1.3}"
+          VERSION="${VERSION:-1.5}"
           if [ "${{ github.event_name }}" = "release" ]; then
             TAG="${{ github.event.release.tag_name }}"
           elif [ "${{ github.ref_type }}" = "tag" ]; then
@@ -71,10 +72,10 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
-          APK_NAME="KURD-Browser-v${VERSION}-android.apk"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=KURD-Browser-v${VERSION}-android.apk" >> "$GITHUB_OUTPUT"
+          echo "exe_name=KURD-Browser-v${VERSION}-windows-x64-setup.exe" >> "$GITHUB_OUTPUT"
 
       - name: Build installable universal Android APK
         env:
@@ -93,8 +94,6 @@ jobs:
             --max-workers=2
             "-Dorg.gradle.jvmargs=-Xmx3584m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
           )
-
-          echo "Config check: google-services.json=$(test -s app/google-services.json && echo present || echo missing), debug.keystore.base64=$(test -s debug.keystore.base64 && echo present || echo missing)"
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "Building signed release APK..."
@@ -124,11 +123,11 @@ jobs:
           test -s "release-files/${APK_NAME}"
           ls -lh "release-files/${APK_NAME}"
 
-      - name: Show concise failure reason
+      - name: Show concise Android failure reason
         if: failure()
         run: |
           {
-            echo "## Build error summary"
+            echo "## Android build error summary"
             echo '```'
             if [ -f gradle-build.log ]; then
               grep -nE '^(FAILURE:|> |e: |Caused by:|Execution failed|Could not |ERROR:|error:|\* What went wrong:)' gradle-build.log | tail -n 30 || tail -n 30 gradle-build.log
@@ -137,41 +136,227 @@ jobs:
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ -f gradle-build.log ]; then
-            grep -E '^(> |e: |Caused by:|Execution failed|Could not )' gradle-build.log | head -n 5 | while IFS= read -r line; do
-              echo "::error::$line"
-            done || true
-          fi
 
       - name: Upload raw APK artifact (not zipped)
         uses: actions/upload-artifact@v7
-        continue-on-error: true
         with:
           path: release-files/${{ steps.meta.outputs.apk_name }}
           archive: false
+          retention-days: 7
           if-no-files-found: error
 
-      - name: Publish direct APK to GitHub Releases
+  windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      apk_name: ${{ steps.meta.outputs.apk_name }}
+      exe_name: ${{ steps.meta.outputs.exe_name }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Determine version, tag, and filenames
+        id: meta
+        shell: pwsh
+        run: |
+          $gradle = Get-Content -Raw app/build.gradle.kts
+          if ($gradle -match 'versionName\s*=\s*"([^"]+)"') {
+            $version = $Matches[1]
+          } else {
+            $version = "1.5"
+          }
+          if ("${{ github.event_name }}" -eq "release") {
+            $tag = "${{ github.event.release.tag_name }}"
+          } elseif ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "v$version"
+          }
+          $parts = ($version -replace '[^0-9.]', '').Split('.', [System.StringSplitOptions]::RemoveEmptyEntries)
+          $maj = if ($parts.Length -ge 1) { $parts[0] } else { "1" }
+          $min = if ($parts.Length -ge 2) { $parts[1] } else { "0" }
+          $pat = if ($parts.Length -ge 3) { $parts[2] } else { "0" }
+          $rev = if ($parts.Length -ge 4) { $parts[3] } else { "0" }
+          $asmVersion = "$maj.$min.$pat.$rev"
+          $exeBase = "KURD-Browser-v$version-windows-x64-setup"
+          $exeName = "$exeBase.exe"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "asm_version=$asmVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "apk_name=KURD-Browser-v$version-android.apk" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_base=$exeBase" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish self-contained Windows 10/11 x64 app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $publishDir = Join-Path $env:GITHUB_WORKSPACE "windows\publish\win-x64"
+          New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
+          dotnet publish windows/KurdBrowser.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o $publishDir `
+            -p:Version="${{ steps.meta.outputs.asm_version }}" `
+            -p:AssemblyVersion="${{ steps.meta.outputs.asm_version }}" `
+            -p:FileVersion="${{ steps.meta.outputs.asm_version }}" `
+            2>&1 | Tee-Object -FilePath windows-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $appExe = Join-Path $publishDir "KurdBrowser.exe"
+          if (-not (Test-Path $appExe)) {
+            Write-Error "KurdBrowser.exe was not produced at $appExe"
+            exit 1
+          }
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          function Find-Iscc {
+            $candidates = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe",
+              (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+            )
+            foreach ($p in $candidates) {
+              if ($p -and (Test-Path $p)) { return $p }
+            }
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            return $null
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress --limit-output 2>&1 | Tee-Object -FilePath windows-build.log -Append
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via winget..."
+            winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Tee-Object -FilePath windows-build.log -Append
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Error "Inno Setup 6 (ISCC.exe) could not be found or installed."
+            exit 1
+          }
+          Write-Host "Using ISCC: $iscc"
+          "iscc=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build Windows 10/11 installer (.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $publishDir = Join-Path $env:GITHUB_WORKSPACE "windows\publish\win-x64"
+          $outDir = Join-Path $env:GITHUB_WORKSPACE "release-files"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          & $env:iscc `
+            "/DMyAppVersion=${{ steps.meta.outputs.version }}" `
+            "/DPublishDir=$publishDir" `
+            "/DOutputDir=$outDir" `
+            "/DOutputBaseName=${{ steps.meta.outputs.exe_base }}" `
+            "windows\setup.iss" `
+            2>&1 | Tee-Object -FilePath windows-build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exePath = Join-Path $outDir "${{ steps.meta.outputs.exe_name }}"
+          if (-not (Test-Path $exePath) -or (Get-Item $exePath).Length -le 0) {
+            Write-Error "Installer EXE was not created at $exePath"
+            exit 1
+          }
+          $sizeMb = [math]::Round((Get-Item $exePath).Length / 1MB, 2)
+          Write-Host "Built $exePath ($sizeMb MB)"
+
+      - name: Show concise Windows failure reason
+        if: failure()
+        shell: pwsh
+        run: |
+          "## Windows build error summary" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          if (Test-Path windows-build.log) {
+            $errors = Select-String -Path windows-build.log -Pattern 'error |Error |ERROR:|Build FAILED|Error on line' | Select-Object -Last 30
+            if ($errors) {
+              $errors | ForEach-Object { $_.Line } | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            } else {
+              Get-Content windows-build.log -Tail 30 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          } else {
+            "No windows-build.log generated; check the failed step above." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload raw Windows installer artifact (not zipped)
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/${{ steps.meta.outputs.exe_name }}
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: [ android-apk, windows-exe ]
+    if: always() && (needs.android-apk.result == 'success' || needs.windows-exe.result == 'success')
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v8
+        with:
+          path: downloaded-artifacts
+
+      - name: Publish direct APK & EXE to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.android-apk.outputs.version || needs.windows-exe.outputs.version }}
+          TAG: ${{ needs.android-apk.outputs.tag || needs.windows-exe.outputs.tag }}
+          APK_NAME: ${{ needs.android-apk.outputs.apk_name || needs.windows-exe.outputs.apk_name }}
+          EXE_NAME: ${{ needs.android-apk.outputs.exe_name || needs.windows-exe.outputs.exe_name }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
-          APK_NAME="${{ steps.meta.outputs.apk_name }}"
-          APK_PATH="release-files/${APK_NAME}"
-          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
+          set -e
+          mkdir -p release-files
+          find downloaded-artifacts -type f \( -name '*.apk' -o -name '*.exe' \) -exec cp -f {} release-files/ \;
+          ls -lh release-files/
 
-          cat > release-notes.md <<EOF
-          # [Download ${APK_NAME}](${DOWNLOAD_URL})
+          UPLOAD_FILES=()
+          {
+            echo "## Download KURD Browser ${TAG}"
+            echo ""
+          } > release-notes.md
 
-          Tap the link above (or **\`${APK_NAME}\`** under **Assets** below) to download the direct Android **\`.apk\`** installer — works on all **Android 9+** devices.
+          if [ -s "release-files/${APK_NAME}" ]; then
+            APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
+            UPLOAD_FILES+=("release-files/${APK_NAME}")
+            echo "### Android 9+: [Download ${APK_NAME}](${APK_URL})" >> release-notes.md
+          fi
 
-          > **Important:** Do **not** download \`Source code (zip)\` or \`Source code (tar.gz)\` — GitHub adds those automatically and they are not installable apps.
+          if [ -s "release-files/${EXE_NAME}" ]; then
+            EXE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${EXE_NAME}"
+            UPLOAD_FILES+=("release-files/${EXE_NAME}")
+            echo "### Windows 10 & 11: [Download ${EXE_NAME}](${EXE_URL})" >> release-notes.md
+          fi
 
-          ### How to install on Android
-          1. Tap **Download ${APK_NAME}** above.
-          2. Open the downloaded **\`.apk\`** file and allow **Install unknown apps** if Android asks.
+          if [ "${#UPLOAD_FILES[@]}" -eq 0 ]; then
+            echo "::error::No APK or EXE files found to publish."
+            exit 1
+          fi
+
+          cat >> release-notes.md <<'EOF'
+
+          > **Important:** Do **not** download `Source code (zip)` or `Source code (tar.gz)` — GitHub adds those automatically and they are not installable apps.
+
+          ### How to install on Android (9+)
+          1. Tap the **`.apk`** link above.
+          2. Open the downloaded file and enable **Allow from this source** if Android asks.
           3. Tap **Install** (or **Update** to keep your saved tabs, bookmarks, and settings).
+
+          ### How to install on Windows 10 & 11
+          1. Download the **`-windows-x64-setup.exe`** installer above (includes .NET 8 — no extra downloads or ZIP extraction needed).
+          2. Double-click the **`.exe`** file. If Windows SmartScreen appears because the app is unsigned, click **More info → Run anyway**.
+          3. Follow the installer wizard to add KURD Browser to your Start Menu and Desktop, and uninstall anytime from Windows **Installed apps**.
           EOF
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
@@ -180,16 +365,17 @@ jobs:
               | while IFS= read -r old_asset; do
                   [ -n "$old_asset" ] && gh release delete-asset "$TAG" "$old_asset" --yes --repo "${{ github.repository }}" || true
                 done || true
-            gh release upload "$TAG" "$APK_PATH" --clobber --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "KURD Browser ${TAG} (Android APK)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release upload "$TAG" "${UPLOAD_FILES[@]}" --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "KURD Browser ${TAG} (Android APK & Windows EXE)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
-            gh release create "$TAG" "$APK_PATH" --target "${{ github.sha }}" --title "KURD Browser ${TAG} (Android APK)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release create "$TAG" "${UPLOAD_FILES[@]}" --target "${{ github.sha }}" --title "KURD Browser ${TAG} (Android APK & Windows EXE)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           fi
 
           {
             echo "## KURD Browser ${TAG} is ready!"
             echo ""
-            echo "**Direct APK download (not a ZIP):** [${APK_NAME}](${DOWNLOAD_URL})"
+            [ -n "${APK_URL:-}" ] && echo "- **Android APK:** [${APK_NAME}](${APK_URL})"
+            [ -n "${EXE_URL:-}" ] && echo "- **Windows 10/11 EXE:** [${EXE_NAME}](${EXE_URL})"
             echo ""
-            echo "Or open the [Releases page](https://github.com/${{ github.repository }}/releases/tag/${TAG})."
+            echo "Open the [Releases page](https://github.com/${{ github.repository }}/releases/tag/${TAG})."
           } >> "$GITHUB_STEP_SUMMARY"

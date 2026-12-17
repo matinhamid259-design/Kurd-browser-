@@ -2,8 +2,12 @@
 
 Original, ad-free-by-default cross-platform web browser for **Android (9+)**, **Windows 10/11**, and **iOS (iPhone)** with custom KURD branding, real platform web engines, tab management, private browsing, Theme Studio, English & Sorani Kurdish (RTL) support, and local-first privacy.
 
-### Install on Android (APK — no coding, no ZIP)
-Open the **Releases** section on the right side of this GitHub repository and tap **`KURD-Browser-v1.4-android.apk`** (or the big download link at the top of the release notes). **Do not** tap `Source code (zip)` or `Source code (tar.gz)` — GitHub adds those automatically and they cannot be installed directly on Android.
+### Install (No coding, no ZIP)
+Open the **Releases** section on the right side of this GitHub repository and pick your device:
+- **Android (9+):** Tap **`KURD-Browser-v1.5-android.apk`**
+- **Windows 10 & 11 (64-bit / ARM64):** Download **`KURD-Browser-v1.5-windows-x64-setup.exe`** (self-contained installer with Start Menu & Desktop shortcuts — no .NET download required)
+
+> **Do not** download `Source code (zip)` or `Source code (tar.gz)` — GitHub adds those automatically and they are not installable apps.
 
 ---
 
@@ -45,12 +49,12 @@ We evaluated cross-platform UI frameworks versus platform-native web engines and
   ```
 - **Note on Google Sign-In**: Optional Google Sign-In uses `app/google-services.json` and Jetpack Credential Manager. Bookmarks, history, downloads, and themes are stored locally on-device.
 
-### 2. Windows 10 & Windows 11
-- **Requirements**: Windows 10 (1809+) or Windows 11, [.NET 8 SDK](https://dotnet.microsoft.com/download), and Microsoft Edge WebView2 Runtime (pre-installed on Windows 11 and most Windows 10 systems).
-- **Build & Run** (must be built on Windows):
+### 2. Windows 10 & Windows 11 (`.exe` Installer)
+- **End-user install:** Download **`KURD-Browser-v1.5-windows-x64-setup.exe`** from GitHub **Releases** and double-click it (works on Windows 10 1809+ and Windows 11, including Windows 11 ARM64). If Windows SmartScreen warns that the installer is unsigned, click **More info → Run anyway**. Microsoft Edge WebView2 Runtime is pre-installed on Windows 11 and most Windows 10 PCs (if missing, KURD Browser offers a direct download button).
+- **Build & package from source** (on Windows with [.NET 8 SDK](https://dotnet.microsoft.com/download) and [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
   ```powershell
-  dotnet build windows/KurdBrowser.csproj -c Release
-  dotnet run --project windows/KurdBrowser.csproj
+  dotnet publish windows/KurdBrowser.csproj -c Release -r win-x64 --self-contained true -o windows/publish/win-x64
+  & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" windows/setup.iss
   ```
 
 ### 3. iPhone (iOS)

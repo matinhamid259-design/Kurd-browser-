@@ -22,6 +22,8 @@ debug.keystore
 *.keystore
 windows/bin/
 windows/obj/
+windows/publish/
+release-files/
 ios/build/
 ios/DerivedData/
 
