@@ -25,5 +25,7 @@ windows/obj/
 windows/publish/
 release-files/
 ios/build/
+ios/build_ipa/
 ios/DerivedData/
+ios/KurdBrowser.xcodeproj/
 

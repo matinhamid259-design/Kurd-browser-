@@ -1,4 +1,4 @@
-name: Publish Android APK & Windows EXE Release
+name: Publish Android, Windows & iOS Release
 
 on:
   push:
@@ -24,6 +24,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       apk_name: ${{ steps.meta.outputs.apk_name }}
       exe_name: ${{ steps.meta.outputs.exe_name }}
+      ipa_name: ${{ steps.meta.outputs.ipa_name }}
     steps:
       - uses: actions/checkout@v5
 
@@ -76,6 +77,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "apk_name=KURD-Browser-v${VERSION}-android.apk" >> "$GITHUB_OUTPUT"
           echo "exe_name=KURD-Browser-v${VERSION}-windows-x64-setup.exe" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=KURD-Browser-v${VERSION}-ios18-unsigned.ipa" >> "$GITHUB_OUTPUT"
 
       - name: Build installable universal Android APK
         env:
@@ -153,6 +155,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       apk_name: ${{ steps.meta.outputs.apk_name }}
       exe_name: ${{ steps.meta.outputs.exe_name }}
+      ipa_name: ${{ steps.meta.outputs.ipa_name }}
     steps:
       - uses: actions/checkout@v5
 
@@ -191,6 +194,7 @@ jobs:
           "apk_name=KURD-Browser-v$version-android.apk" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "exe_base=$exeBase" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "ipa_name=KURD-Browser-v$version-ios18-unsigned.ipa" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Publish self-contained Windows 10/11 x64 app
         shell: pwsh
@@ -298,27 +302,129 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  ios-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      apk_name: ${{ steps.meta.outputs.apk_name }}
+      exe_name: ${{ steps.meta.outputs.exe_name }}
+      ipa_name: ${{ steps.meta.outputs.ipa_name }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Determine version, tag, and filenames
+        id: meta
+        run: |
+          VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION="${VERSION:-1.6}"
+          BUILD_NUM=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          BUILD_NUM="${BUILD_NUM:-7}"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=KURD-Browser-v${VERSION}-android.apk" >> "$GITHUB_OUTPUT"
+          echo "exe_name=KURD-Browser-v${VERSION}-windows-x64-setup.exe" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=KURD-Browser-v${VERSION}-ios18-unsigned.ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: |
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+          fi
+
+      - name: Build unsigned iOS 18+ IPA (iPhone & iPad)
+        run: |
+          set -eo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          BUILD_NUM="${{ steps.meta.outputs.build_num }}"
+          IPA_NAME="${{ steps.meta.outputs.ipa_name }}"
+
+          (cd ios && xcodegen generate)
+
+          xcodebuild build \
+            -project ios/KurdBrowser.xcodeproj \
+            -scheme KurdBrowser \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -derivedDataPath ios/DerivedData \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee ios-build.log
+
+          APP_PATH="ios/DerivedData/Build/Products/Release-iphoneos/KurdBrowser.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::KurdBrowser.app not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf ios/build_ipa release-files
+          mkdir -p ios/build_ipa/Payload release-files
+          cp -R "$APP_PATH" ios/build_ipa/Payload/
+          rm -rf ios/build_ipa/Payload/KurdBrowser.app/_CodeSignature
+          (cd ios/build_ipa && zip -qry "${GITHUB_WORKSPACE}/release-files/${IPA_NAME}" Payload)
+
+          test -s "release-files/${IPA_NAME}"
+          ls -lh "release-files/${IPA_NAME}"
+
+      - name: Show concise iOS failure reason
+        if: failure()
+        run: |
+          {
+            echo "## iOS build error summary"
+            echo '```'
+            if [ -f ios-build.log ]; then
+              grep -nE 'error:|BUILD FAILED|\*\* BUILD FAILED \*\*' ios-build.log | tail -n 30 || tail -n 30 ios-build.log
+            else
+              echo "No ios-build.log generated; check the failed step above."
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw IPA artifact (not zipped)
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/${{ steps.meta.outputs.ipa_name }}
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
   publish-release:
     runs-on: ubuntu-latest
-    needs: [ android-apk, windows-exe ]
-    if: always() && (needs.android-apk.result == 'success' || needs.windows-exe.result == 'success')
+    needs: [ android-apk, windows-exe, ios-ipa ]
+    if: always() && (needs.android-apk.result == 'success' || needs.windows-exe.result == 'success' || needs.ios-ipa.result == 'success')
     steps:
       - name: Download built installers
         uses: actions/download-artifact@v8
         with:
           path: downloaded-artifacts
 
-      - name: Publish direct APK & EXE to GitHub Releases
+      - name: Publish direct APK, EXE & IPA to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.android-apk.outputs.version || needs.windows-exe.outputs.version }}
-          TAG: ${{ needs.android-apk.outputs.tag || needs.windows-exe.outputs.tag }}
-          APK_NAME: ${{ needs.android-apk.outputs.apk_name || needs.windows-exe.outputs.apk_name }}
-          EXE_NAME: ${{ needs.android-apk.outputs.exe_name || needs.windows-exe.outputs.exe_name }}
+          VERSION: ${{ needs.android-apk.outputs.version || needs.windows-exe.outputs.version || needs.ios-ipa.outputs.version }}
+          TAG: ${{ needs.android-apk.outputs.tag || needs.windows-exe.outputs.tag || needs.ios-ipa.outputs.tag }}
+          APK_NAME: ${{ needs.android-apk.outputs.apk_name || needs.windows-exe.outputs.apk_name || needs.ios-ipa.outputs.apk_name }}
+          EXE_NAME: ${{ needs.android-apk.outputs.exe_name || needs.windows-exe.outputs.exe_name || needs.ios-ipa.outputs.exe_name }}
+          IPA_NAME: ${{ needs.android-apk.outputs.ipa_name || needs.windows-exe.outputs.ipa_name || needs.ios-ipa.outputs.ipa_name }}
         run: |
           set -e
           mkdir -p release-files
-          find downloaded-artifacts -type f \( -name '*.apk' -o -name '*.exe' \) -exec cp -f {} release-files/ \;
+          find downloaded-artifacts -type f \( -name '*.apk' -o -name '*.exe' -o -name '*.ipa' \) -exec cp -f {} release-files/ \;
           ls -lh release-files/
 
           UPLOAD_FILES=()
@@ -339,8 +445,14 @@ jobs:
             echo "### Windows 10 & 11: [Download ${EXE_NAME}](${EXE_URL})" >> release-notes.md
           fi
 
+          if [ -s "release-files/${IPA_NAME}" ]; then
+            IPA_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${IPA_NAME}"
+            UPLOAD_FILES+=("release-files/${IPA_NAME}")
+            echo "### iOS 18+ (iPhone & iPad): [Download ${IPA_NAME}](${IPA_URL})" >> release-notes.md
+          fi
+
           if [ "${#UPLOAD_FILES[@]}" -eq 0 ]; then
-            echo "::error::No APK or EXE files found to publish."
+            echo "::error::No APK, EXE, or IPA files found to publish."
             exit 1
           fi
 
@@ -357,6 +469,12 @@ jobs:
           1. Download the **`-windows-x64-setup.exe`** installer above (includes .NET 8 — no extra downloads or ZIP extraction needed).
           2. Double-click the **`.exe`** file. If Windows SmartScreen appears because the app is unsigned, click **More info → Run anyway**.
           3. Follow the installer wizard to add KURD Browser to your Start Menu and Desktop, and uninstall anytime from Windows **Installed apps**.
+
+          ### How to install on iOS 18+ (iPhone & iPad)
+          > **Note:** Apple does not allow installing **`.ipa`** files directly by tapping them in Safari. This **`.ipa`** is unsigned and must be signed with your Apple ID when installing.
+          1. Download the **`-ios18-unsigned.ipa`** file above.
+          2. Install it using **AltStore**, **SideStore**, or **Sideloadly** with a free Apple ID (Apple requires refreshing every **7 days** on a free account), or sign it with a paid **$99/year Apple Developer** account via Xcode / TestFlight.
+          3. On your iPhone/iPad, open **Settings → General → VPN & Device Management** and trust your developer profile, then launch **KURD Browser**.
           EOF
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
@@ -366,9 +484,9 @@ jobs:
                   [ -n "$old_asset" ] && gh release delete-asset "$TAG" "$old_asset" --yes --repo "${{ github.repository }}" || true
                 done || true
             gh release upload "$TAG" "${UPLOAD_FILES[@]}" --clobber --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "KURD Browser ${TAG} (Android APK & Windows EXE)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "KURD Browser ${TAG} (Android, Windows & iOS)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
-            gh release create "$TAG" "${UPLOAD_FILES[@]}" --target "${{ github.sha }}" --title "KURD Browser ${TAG} (Android APK & Windows EXE)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release create "$TAG" "${UPLOAD_FILES[@]}" --target "${{ github.sha }}" --title "KURD Browser ${TAG} (Android, Windows & iOS)" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           fi
 
           {
@@ -376,6 +494,7 @@ jobs:
             echo ""
             [ -n "${APK_URL:-}" ] && echo "- **Android APK:** [${APK_NAME}](${APK_URL})"
             [ -n "${EXE_URL:-}" ] && echo "- **Windows 10/11 EXE:** [${EXE_NAME}](${EXE_URL})"
+            [ -n "${IPA_URL:-}" ] && echo "- **iOS 18+ IPA (unsigned):** [${IPA_NAME}](${IPA_URL})"
             echo ""
             echo "Open the [Releases page](https://github.com/${{ github.repository }}/releases/tag/${TAG})."
           } >> "$GITHUB_STEP_SUMMARY"

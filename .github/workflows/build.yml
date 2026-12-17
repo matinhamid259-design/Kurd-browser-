@@ -50,11 +50,11 @@ jobs:
     runs-on: macos-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
       - name: Generate Xcode Project and Build Unsigned
         run: |
           cd ios
           xcodegen generate
-          xcodebuild -project KurdBrowser.xcodeproj -scheme KurdBrowser -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project KurdBrowser.xcodeproj -scheme KurdBrowser -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -configuration Debug CODE_SIGNING_ALLOWED=NO build
