@@ -102,6 +102,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.BrowserDestination
 import com.example.PendingExternalAppPrompt
 import com.example.QuickShortcut
+import com.example.ai.GeminiAnswerUiState
+import com.example.ai.isVisible
 import com.example.engine.LinkContextAction
 import com.example.engine.WebViewRegistry
 import com.example.localization.LocalBrowserStrings
@@ -117,6 +119,7 @@ import com.example.storage.SitePermissionType
 import com.example.tabs.TabManagerState
 import com.example.theme.ToolbarPosition
 import com.example.ui.components.BrowserIcons
+import com.example.ui.components.GeminiAnswerCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalBrowserThemeConfig
 
@@ -125,6 +128,7 @@ fun BrowserScreen(
     preferences: BrowserPreferences,
     tabState: TabManagerState,
     kurdSearchStates: Map<String, KurdSearchUiState>,
+    geminiStates: Map<String, GeminiAnswerUiState>,
     footballNews: List<KurdNewsResult>,
     isFootballLoading: Boolean,
     isCurrentBookmarked: Boolean,
@@ -139,6 +143,8 @@ fun BrowserScreen(
     onSelectSearchTab: (KurdSearchTab) -> Unit,
     onSubmitKurdSearch: (String) -> Unit,
     onRetryKurdSearch: () -> Unit,
+    onRetryGemini: (String) -> Unit,
+    onDismissGemini: (String) -> Unit,
     onRefreshFootball: () -> Unit,
     onSuggestionsQuery: (String) -> Unit,
     onClearSuggestions: () -> Unit,
@@ -224,6 +230,15 @@ fun BrowserScreen(
         onClearSuggestions()
         focusManager.clearFocus()
         onNavigateInput(query)
+    }
+
+    val copyGeminiAnswer: (String) -> Unit = { answer ->
+        val copied = runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("gemini_answer", answer))
+            cm != null
+        }.getOrDefault(false)
+        onShowToast(if (copied) strings.geminiCopied else strings.actionUnavailable)
     }
 
     val toolbarBar = @Composable { isTop: Boolean ->
@@ -781,9 +796,11 @@ fun BrowserScreen(
                                 query = searchQuery,
                                 isLoading = activeTab.isLoading
                             )
+                            val activeGeminiState = geminiStates[activeTab.id]
                             KurdSearchResultsView(
                                 query = searchQuery,
                                 searchState = searchState,
+                                geminiState = activeGeminiState,
                                 isPrivate = activeTab.isPrivate,
                                 adBlockEnabled = preferences.adBlockEnabled,
                                 onSelectSearchTab = onSelectSearchTab,
@@ -791,11 +808,34 @@ fun BrowserScreen(
                                 onOpenUrl = { url -> onNavigateInput(url) },
                                 onOpenInNewTab = { url -> onOpenNewTab(url, activeTab.isPrivate, true) },
                                 onDownloadImage = onDownloadUrl,
-                                onRetry = onRetryKurdSearch
+                                onRetry = onRetryKurdSearch,
+                                onRetryGemini = { onRetryGemini(activeTab.id) },
+                                onDismissGemini = { onDismissGemini(activeTab.id) },
+                                onCopyGemini = copyGeminiAnswer
                             )
                         }
                         else -> {
-                            key(activeTab.id) {
+                            val activeGeminiState = geminiStates[activeTab.id]
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                if (activeGeminiState != null && activeGeminiState.isVisible) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.TopCenter
+                                    ) {
+                                        GeminiAnswerCard(
+                                            state = activeGeminiState,
+                                            isCompactOverlay = true,
+                                            onRetry = { onRetryGemini(activeTab.id) },
+                                            onDismiss = { onDismissGemini(activeTab.id) },
+                                            onCopy = copyGeminiAnswer,
+                                            modifier = Modifier.widthIn(max = 780.dp)
+                                        )
+                                    }
+                                }
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    key(activeTab.id) {
                                 var webViewRetryNonce by remember { mutableStateOf(0) }
                                 val initialWebView = remember(activeTab.id, activeTab.isPrivate, webViewRetryNonce) {
                                     webViewRegistry.getOrCreateWebView(
@@ -863,6 +903,8 @@ fun BrowserScreen(
                                         },
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                }
+                            }
                                 }
                             }
                         }

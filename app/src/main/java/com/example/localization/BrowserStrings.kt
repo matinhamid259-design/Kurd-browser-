@@ -222,7 +222,23 @@ data class BrowserStrings(
     val androidPermissionGranted: String,
     val androidPermissionDenied: String,
     val grantPermissions: String,
-    val openAppSettings: String
+    val openAppSettings: String,
+    val geminiTitle: String,
+    val geminiBadge: String,
+    val geminiThinking: String,
+    val geminiAnswering: String,
+    val geminiCopy: String,
+    val geminiCopied: String,
+    val geminiShowMore: String,
+    val geminiShowLess: String,
+    val geminiExpand: String,
+    val geminiCollapse: String,
+    val geminiDisclaimer: String,
+    val geminiTimeoutError: String,
+    val geminiEmptyError: String,
+    val geminiUnavailableError: String,
+    val geminiSearchToggleTitle: String,
+    val geminiSearchToggleBody: String
 )
 
 val EnglishStrings = BrowserStrings(
@@ -445,7 +461,23 @@ val EnglishStrings = BrowserStrings(
     androidPermissionGranted = "Allowed",
     androidPermissionDenied = "Not allowed",
     grantPermissions = "Allow now",
-    openAppSettings = "App Settings"
+    openAppSettings = "App Settings",
+    geminiTitle = "Gemini",
+    geminiBadge = "AI answer",
+    geminiThinking = "Thinking…",
+    geminiAnswering = "Answering…",
+    geminiCopy = "Copy answer",
+    geminiCopied = "Answer copied",
+    geminiShowMore = "Show more",
+    geminiShowLess = "Show less",
+    geminiExpand = "Expand",
+    geminiCollapse = "Collapse",
+    geminiDisclaimer = "AI answers may be inaccurate. Verify important details.",
+    geminiTimeoutError = "Gemini took too long to reply. Please try again.",
+    geminiEmptyError = "Gemini returned an empty response. Please try again.",
+    geminiUnavailableError = "Gemini could not respond right now.",
+    geminiSearchToggleTitle = "Gemini Search Answers",
+    geminiSearchToggleBody = "Show a live Gemini AI answer at the top when you search a question."
 )
 
 val SoraniKurdishStrings = BrowserStrings(
@@ -668,7 +700,23 @@ val SoraniKurdishStrings = BrowserStrings(
     androidPermissionGranted = "ڕێگەپێدراوە",
     androidPermissionDenied = "ڕێگەپێنەدراوە",
     grantPermissions = "ئێستا ڕێگە بدە",
-    openAppSettings = "ڕێکخستنی ئەپ"
+    openAppSettings = "ڕێکخستنی ئەپ",
+    geminiTitle = "جێمنای",
+    geminiBadge = "وەڵامی زیرەکی دەستکرد",
+    geminiThinking = "بیردەکاتەوە…",
+    geminiAnswering = "وەڵام دەداتەوە…",
+    geminiCopy = "لەبەرگرتنەوەی وەڵام",
+    geminiCopied = "وەڵامەکە لەبەرگیرایەوە",
+    geminiShowMore = "زیاتر پیشان بدە",
+    geminiShowLess = "کەمتر پیشان بدە",
+    geminiExpand = "فراوانکردن",
+    geminiCollapse = "بچووککردنەوە",
+    geminiDisclaimer = "وەڵامی زیرەکی دەستکرد لەوانەیە ورد نەبێت. زانیاری گرنگ دڵنیابکەرەوە.",
+    geminiTimeoutError = "جێمنای زۆر درەنگ وەڵامی دایەوە. تکایە دووبارە هەوڵبدەرەوە.",
+    geminiEmptyError = "جێمنای وەڵامێکی بەتاڵی ناردەوە. تکایە دووبارە هەوڵبدەرەوە.",
+    geminiUnavailableError = "جێمنای لەم کاتەدا نەیتوانی وەڵام بداتەوە.",
+    geminiSearchToggleTitle = "وەڵامەکانی جێمنای لە گەڕاندا",
+    geminiSearchToggleBody = "وەڵامی ڕاستەوخۆی جێمنای لە سەرەوەی ئەنجامەکان پیشان دەدات کاتێک پرسیارێک دەگەڕێیت."
 )
 
 fun stringsFor(language: AppLanguage): BrowserStrings = when (language) {

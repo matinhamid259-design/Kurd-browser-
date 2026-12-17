@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
@@ -106,6 +107,7 @@ fun SettingsScreen(
     onLanguageSelected: (AppLanguage) -> Unit,
     onSearchEngineSelected: (String) -> Unit,
     onAdBlockToggled: (Boolean) -> Unit,
+    onGeminiSearchToggled: (Boolean) -> Unit,
     onRememberSessionToggled: (Boolean) -> Unit,
     onOpenGoogleWebSignIn: () -> Unit,
     onSignOutGoogleWeb: () -> Unit,
@@ -385,6 +387,22 @@ fun SettingsScreen(
                             label = { Text(label) }
                         )
                     }
+                }
+            }
+
+            // Gemini Search Answers
+            SettingsCard(title = strings.geminiSearchToggleTitle) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.geminiSearchToggleBody, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = preferences.geminiSearchEnabled,
+                        onCheckedChange = onGeminiSearchToggled,
+                        modifier = Modifier.testTag("settings_gemini_search_switch")
+                    )
                 }
             }
 

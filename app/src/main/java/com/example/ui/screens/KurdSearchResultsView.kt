@@ -84,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import com.example.ai.GeminiAnswerUiState
+import com.example.ai.isVisible
 import com.example.engine.WebViewRegistry
 import com.example.localization.LocalBrowserStrings
 import com.example.search.KurdImageResult
@@ -93,6 +95,7 @@ import com.example.search.KurdSearchResult
 import com.example.search.KurdSearchService
 import com.example.search.KurdSearchTab
 import com.example.search.KurdVideoResult
+import com.example.ui.components.GeminiAnswerCard
 import com.example.ui.components.KurdLogoMark
 import java.net.URLEncoder
 
@@ -115,6 +118,7 @@ data class KurdSearchUiState(
 fun KurdSearchResultsView(
     query: String,
     searchState: KurdSearchUiState,
+    geminiState: GeminiAnswerUiState?,
     isPrivate: Boolean,
     adBlockEnabled: Boolean,
     onSelectSearchTab: (KurdSearchTab) -> Unit,
@@ -123,6 +127,9 @@ fun KurdSearchResultsView(
     onOpenInNewTab: (String) -> Unit,
     onDownloadImage: (String) -> Unit,
     onRetry: () -> Unit,
+    onRetryGemini: () -> Unit,
+    onDismissGemini: () -> Unit,
+    onCopyGemini: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalBrowserStrings.current
@@ -188,6 +195,16 @@ fun KurdSearchResultsView(
                         }
                     )
                 }
+                if (activeTab == KurdSearchTab.ALL && geminiState != null && geminiState.isVisible) {
+                    GeminiAnswerCard(
+                        state = geminiState,
+                        isCompactOverlay = true,
+                        onRetry = onRetryGemini,
+                        onDismiss = onDismissGemini,
+                        onCopy = onCopyGemini,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                    )
+                }
                 LiveWebSearchView(
                     query = query,
                     isPrivate = isPrivate,
@@ -226,6 +243,18 @@ fun KurdSearchResultsView(
                             userChoseCards = false
                         }
                     )
+                }
+
+                if (activeTab == KurdSearchTab.ALL && geminiState != null && geminiState.isVisible) {
+                    item(key = "kurd_search_gemini") {
+                        GeminiAnswerCard(
+                            state = geminiState,
+                            isCompactOverlay = false,
+                            onRetry = onRetryGemini,
+                            onDismiss = onDismissGemini,
+                            onCopy = onCopyGemini
+                        )
+                    }
                 }
 
                 // Loading progress / skeleton

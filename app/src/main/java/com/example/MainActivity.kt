@@ -166,6 +166,7 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
         return
     }
     val kurdSearchStates by viewModel.kurdSearchStates.collectAsStateWithLifecycle()
+    val geminiStates by viewModel.geminiStates.collectAsStateWithLifecycle()
     val footballNews by viewModel.footballNews.collectAsStateWithLifecycle()
     val isFootballLoading by viewModel.isFootballLoading.collectAsStateWithLifecycle()
     val tabState by viewModel.tabState.collectAsStateWithLifecycle()
@@ -527,6 +528,7 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             preferences = preferences,
                             tabState = tabState,
                             kurdSearchStates = kurdSearchStates,
+                            geminiStates = geminiStates,
                             footballNews = footballNews,
                             isFootballLoading = isFootballLoading,
                             isCurrentBookmarked = isCurrentBookmarked,
@@ -541,6 +543,8 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             onSelectSearchTab = viewModel::selectKurdSearchTab,
                             onSubmitKurdSearch = viewModel::submitKurdSearchQuery,
                             onRetryKurdSearch = viewModel::retryKurdSearch,
+                            onRetryGemini = viewModel::retryGeminiAnswer,
+                            onDismissGemini = viewModel::dismissGeminiAnswer,
                             onRefreshFootball = viewModel::refreshFootballNews,
                             onSuggestionsQuery = viewModel::updateSuggestions,
                             onClearSuggestions = viewModel::clearSuggestions,
@@ -632,6 +636,7 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             onLanguageSelected = viewModel::setLanguage,
                             onSearchEngineSelected = viewModel::setSearchEngine,
                             onAdBlockToggled = viewModel::setAdBlockEnabled,
+                            onGeminiSearchToggled = viewModel::setGeminiSearchEnabled,
                             onRememberSessionToggled = viewModel::setRememberSessionOnClose,
                             onOpenGoogleWebSignIn = viewModel::openGoogleWebSignIn,
                             onSignOutGoogleWeb = viewModel::signOutGoogleWeb,

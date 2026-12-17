@@ -30,6 +30,7 @@ data class BrowserPreferences(
     val language: AppLanguage = AppLanguage.ENGLISH,
     val searchEngineId: String = SearchEngine.KURD_SEARCH.id,
     val adBlockEnabled: Boolean = true,
+    val geminiSearchEnabled: Boolean = true,
     val recordHistory: Boolean = true,
     val rememberSessionOnClose: Boolean = true,
     val desktopModeDefault: Boolean = false,
@@ -52,6 +53,7 @@ class PreferencesRepository(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")
+        val GEMINI_SEARCH_ENABLED = booleanPreferencesKey("gemini_search_enabled")
         val RECORD_HISTORY = booleanPreferencesKey("record_history")
         val REMEMBER_SESSION = booleanPreferencesKey("remember_session_on_close")
         val DESKTOP_MODE = booleanPreferencesKey("desktop_mode")
@@ -76,6 +78,7 @@ class PreferencesRepository(private val context: Context) {
             language = AppLanguage.fromCode(prefs[Keys.LANGUAGE]),
             searchEngineId = prefs[Keys.SEARCH_ENGINE] ?: SearchEngine.KURD_SEARCH.id,
             adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
+            geminiSearchEnabled = prefs[Keys.GEMINI_SEARCH_ENABLED] ?: true,
             recordHistory = prefs[Keys.RECORD_HISTORY] ?: true,
             rememberSessionOnClose = prefs[Keys.REMEMBER_SESSION] ?: true,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE] ?: false,
@@ -150,6 +153,10 @@ class PreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.AD_BLOCK_ENABLED] = enabled }
     }
 
+    suspend fun setGeminiSearchEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.GEMINI_SEARCH_ENABLED] = enabled }
+    }
+
     suspend fun setRecordHistory(enabled: Boolean) {
         context.dataStore.edit { it[Keys.RECORD_HISTORY] = enabled }
     }
@@ -197,6 +204,7 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.LANGUAGE] = target.language.code
             it[Keys.SEARCH_ENGINE] = target.searchEngineId
             it[Keys.AD_BLOCK_ENABLED] = target.adBlockEnabled
+            it[Keys.GEMINI_SEARCH_ENABLED] = target.geminiSearchEnabled
             it[Keys.RECORD_HISTORY] = target.recordHistory
             it[Keys.REMEMBER_SESSION] = target.rememberSessionOnClose
             it[Keys.ACTIVE_THEME_ID] = target.activeThemeId

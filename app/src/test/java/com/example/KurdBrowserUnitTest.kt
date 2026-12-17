@@ -2,6 +2,7 @@ package com.example
 
 import android.webkit.PermissionRequest
 import com.example.adblock.AdBlockerEngine
+import com.example.ai.GeminiSearchService
 import com.example.downloads.RealDownloadManager
 import com.example.engine.FileCaptureKind
 import com.example.engine.WebViewRegistry
@@ -19,6 +20,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -319,5 +321,60 @@ class KurdBrowserUnitTest {
 
         val pdfOnly = WebViewRegistry.classifyFileChooser(arrayOf("application/pdf"), captureEnabled = false)
         assertFalse(pdfOnly.supportsAnyMediaCapture)
+    }
+
+    @Test
+    fun `gemini search detects queries across engines and classifies transient errors safely`() {
+        assertTrue(UrlResolver.isDirectUrl("https://example.com"))
+        assertTrue(UrlResolver.isDirectUrl("github.com"))
+        assertFalse(UrlResolver.isDirectUrl("what is the capital of kurdistan"))
+        assertFalse(UrlResolver.isDirectUrl("kurd://search?q=hello"))
+
+        assertEquals("why is the sky blue", UrlResolver.extractSearchQuery("kurd://search?q=why+is+the+sky+blue"))
+        assertEquals("how tall is everest", UrlResolver.extractSearchQuery("https://www.google.com/search?q=how+tall+is+everest"))
+        assertEquals("erbil", UrlResolver.extractSearchQuery("https://google.co.uk/search?q=erbil"))
+        assertNull(UrlResolver.extractSearchQuery("https://www.google.com/search?q=cats&tbm=isch"))
+        assertNull(UrlResolver.extractSearchQuery("https://www.google.com/search?q=cats&udm=2"))
+        assertEquals("kotlin coroutines", UrlResolver.extractSearchQuery("https://duckduckgo.com/?q=kotlin+coroutines&ia=web"))
+        assertNull(UrlResolver.extractSearchQuery("https://duckduckgo.com/?q=cats&iax=images&ia=images"))
+        assertEquals("kurdish food", UrlResolver.extractSearchQuery("https://www.bing.com/search?q=kurdish+food"))
+        assertEquals("solar system", UrlResolver.extractSearchQuery("https://search.brave.com/search?q=solar+system"))
+        assertEquals("privacy browser", UrlResolver.extractSearchQuery("https://www.startpage.com/sp/search?query=privacy+browser"))
+        assertEquals("Zagros", UrlResolver.extractSearchQuery("https://en.wikipedia.org/wiki/Special:Search?search=Zagros"))
+        assertNull(UrlResolver.extractSearchQuery("https://en.wikipedia.org/wiki/Erbil"))
+        assertNull(UrlResolver.extractSearchQuery("https://accounts.google.com/signin"))
+
+        assertTrue(GeminiSearchService.shouldAnswerQuery("what is 2+2?"))
+        assertTrue(GeminiSearchService.shouldAnswerQuery("پایتەختی کوردستان کوێیە؟"))
+        assertFalse(GeminiSearchService.shouldAnswerQuery(""))
+        assertFalse(GeminiSearchService.shouldAnswerQuery("a"))
+        assertFalse(GeminiSearchService.shouldAnswerQuery("https://example.com"))
+        assertEquals("hello world", GeminiSearchService.normalizeQuery("  hello   world  "))
+
+        assertTrue(GeminiSearchService.isTransientErrorMessage("HTTP 503 Service Unavailable"))
+        assertTrue(GeminiSearchService.isTransientErrorMessage("429 Too Many Requests"))
+        assertTrue(GeminiSearchService.isTransientErrorMessage("The model is currently overloaded due to high demand"))
+        assertFalse(GeminiSearchService.isTransientErrorMessage("HTTP 403 App Check token is invalid"))
+        assertFalse(GeminiSearchService.isTransientErrorMessage("HTTP 400 Invalid thinking level"))
+        assertFalse(GeminiSearchService.isTransientErrorMessage("HTTP 401 Unauthorized"))
+        assertFalse(GeminiSearchService.isTransientErrorMessage(null))
+
+        assertEquals("gemini-3.5-flash-lite", GeminiSearchService.PRIMARY_MODEL_NAME)
+        assertEquals("gemini-4-hydrogen", GeminiSearchService.FALLBACK_MODEL_NAME)
+        assertTrue(GeminiSearchService.PRIMARY_TIMEOUT_MS < GeminiSearchService.FALLBACK_TIMEOUT_MS)
+
+        var fakeNow = 1_000L
+        val service = GeminiSearchService(clockMs = { fakeNow })
+        service.putCachedAnswer("  Capital of  Kurdistan ", "Erbil.")
+        assertEquals("Erbil.", service.getCachedAnswer("capital of kurdistan"))
+
+        fakeNow += GeminiSearchService.CACHE_TTL_MS + 1L
+        assertNull(service.getCachedAnswer("capital of kurdistan"))
+
+        repeat(GeminiSearchService.MAX_CACHE_ENTRIES + 5) { idx ->
+            service.putCachedAnswer("query $idx", "answer $idx")
+        }
+        assertNull(service.getCachedAnswer("query 0"))
+        assertEquals("answer ${GeminiSearchService.MAX_CACHE_ENTRIES + 4}", service.getCachedAnswer("query ${GeminiSearchService.MAX_CACHE_ENTRIES + 4}"))
     }
 }

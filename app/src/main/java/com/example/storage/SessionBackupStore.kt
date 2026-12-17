@@ -12,6 +12,7 @@ data class SyncPrefsSnapshot(
     val language: AppLanguage,
     val searchEngineId: String,
     val adBlockEnabled: Boolean,
+    val geminiSearchEnabled: Boolean = true,
     val recordHistory: Boolean,
     val rememberSessionOnClose: Boolean,
     val activeThemeId: String
@@ -43,6 +44,7 @@ class SessionBackupStore(context: Context) {
             .putString(KEY_LANGUAGE, browserPrefs.language.code)
             .putString(KEY_SEARCH_ENGINE, browserPrefs.searchEngineId)
             .putBoolean(KEY_AD_BLOCK, browserPrefs.adBlockEnabled)
+            .putBoolean(KEY_GEMINI_SEARCH, browserPrefs.geminiSearchEnabled)
             .putBoolean(KEY_RECORD_HISTORY, browserPrefs.recordHistory)
             .putBoolean(KEY_REMEMBER_SESSION, browserPrefs.rememberSessionOnClose)
             .putString(KEY_ACTIVE_THEME, browserPrefs.activeThemeId)
@@ -56,6 +58,7 @@ class SessionBackupStore(context: Context) {
             language = AppLanguage.fromCode(prefs.getString(KEY_LANGUAGE, null)),
             searchEngineId = prefs.getString(KEY_SEARCH_ENGINE, null) ?: SearchEngine.KURD_SEARCH.id,
             adBlockEnabled = prefs.getBoolean(KEY_AD_BLOCK, true),
+            geminiSearchEnabled = prefs.getBoolean(KEY_GEMINI_SEARCH, true),
             recordHistory = prefs.getBoolean(KEY_RECORD_HISTORY, true),
             rememberSessionOnClose = prefs.getBoolean(KEY_REMEMBER_SESSION, true),
             activeThemeId = prefs.getString(KEY_ACTIVE_THEME, null) ?: "kurd_default"
@@ -83,6 +86,7 @@ class SessionBackupStore(context: Context) {
         private const val KEY_LANGUAGE = "language"
         private const val KEY_SEARCH_ENGINE = "search_engine"
         private const val KEY_AD_BLOCK = "ad_block"
+        private const val KEY_GEMINI_SEARCH = "gemini_search"
         private const val KEY_RECORD_HISTORY = "record_history"
         private const val KEY_REMEMBER_SESSION = "remember_session"
         private const val KEY_ACTIVE_THEME = "active_theme"

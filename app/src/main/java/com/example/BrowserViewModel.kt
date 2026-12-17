@@ -8,12 +8,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import android.view.View
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.GeminiAnswerUiState
+import com.example.ai.GeminiSearchService
+import com.example.ai.queryOrNull
 import com.example.auth.GoogleAuthManager
 import com.example.auth.GoogleProfileInfo
 import com.example.downloads.OpenDownloadResult
@@ -49,9 +53,11 @@ import com.example.storage.SitePermissionType
 import com.example.tabs.TabManager
 import com.example.tabs.TabManagerState
 import com.example.theme.BrowserThemeConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,8 +65,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 enum class BrowserDestination {
     BROWSER,
@@ -117,6 +125,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val permissionManager = BrowserPermissionManager(repository)
     private val suggestionService = SearchSuggestionService()
     private val kurdSearchService = KurdSearchService()
+    private val geminiSearchService = GeminiSearchService()
     val tabManager = TabManager(maxActiveWebViews = computeMaxActiveWebViews(application))
 
     private fun computeMaxActiveWebViews(application: Application): Int {
@@ -134,6 +143,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _kurdSearchStates = MutableStateFlow<Map<String, KurdSearchUiState>>(emptyMap())
     val kurdSearchStates: StateFlow<Map<String, KurdSearchUiState>> = _kurdSearchStates.asStateFlow()
+
+    private val _geminiStates = MutableStateFlow<Map<String, GeminiAnswerUiState>>(emptyMap())
+    val geminiStates: StateFlow<Map<String, GeminiAnswerUiState>> = _geminiStates.asStateFlow()
 
     val tabState: StateFlow<TabManagerState> = tabManager.state
 
@@ -214,6 +226,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var runtimePermissionSeq = 0L
     private var fileChooserSeq = 0L
     private var suggestionJob: Job? = null
+    private val geminiJobs = mutableMapOf<String, Job>()
+    private val geminiRequestSeq = ConcurrentHashMap<String, Long>()
 
     val quickShortcuts: List<QuickShortcut> = listOf(
         QuickShortcut("DuckDuckGo", "https://duckduckgo.com", "DDG"),
@@ -235,6 +249,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (currentTab != null && !currentTab.isPrivate) {
                 viewModelScope.launch { persistNormalTabs() }
             }
+            syncGeminiWithWebUrl(tabId, url)
         },
         onPageFinished = { tabId, url, title, canBack, canForward ->
             val currentTab = (tabState.value.normalTabs + tabState.value.privateTabs).firstOrNull { it.id == tabId }
@@ -262,6 +277,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     persistNormalTabs()
                 }
             }
+            syncGeminiWithWebUrl(tabId, url)
         },
         onProgressChanged = { tabId, progress ->
             tabManager.updateTab(tabId) {
@@ -407,6 +423,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         language = syncPrefs.language,
                         searchEngineId = syncPrefs.searchEngineId,
                         adBlockEnabled = syncPrefs.adBlockEnabled,
+                        geminiSearchEnabled = syncPrefs.geminiSearchEnabled,
                         recordHistory = syncPrefs.recordHistory,
                         rememberSessionOnClose = syncPrefs.rememberSessionOnClose,
                         activeThemeId = syncPrefs.activeThemeId
@@ -446,7 +463,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (active != null && active.isKurdSearch) {
                     val q = UrlResolver.extractKurdSearchQuery(active.url)
                     if (q.isNotBlank()) {
-                        executeKurdSearch(active.id, q, isPrivate = false)
+                        executeKurdSearch(active.id, q, isPrivate = false, allowGemini = prefs.geminiSearchEnabled)
                     }
                 }
             } else {
@@ -461,6 +478,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             _isSessionReady.value = true
             syncStore.savePrefsSync(prefs)
+            if (prefs.geminiSearchEnabled) {
+                viewModelScope.launch { geminiSearchService.warmUp(getApplication()) }
+            }
 
             prefsRepo.preferencesFlow.collect { latest ->
                 syncStore.savePrefsSync(latest)
@@ -530,6 +550,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _suggestions.value = emptyList()
         when {
             targetUrl == UrlResolver.HOME_URL -> {
+                clearGeminiAnswer(active.id)
                 tabManager.updateTab(active.id) {
                     it.copy(
                         url = UrlResolver.HOME_URL,
@@ -563,6 +584,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             else -> {
                 val preservedSearchUrl = if (active.isKurdSearch) active.url else active.lastSearchUrl
+                val webSearchQuery = if (!UrlResolver.isDirectUrl(rawInput)) {
+                    rawInput.trim().takeIf { it.isNotEmpty() }
+                } else {
+                    UrlResolver.extractSearchQuery(targetUrl)
+                }
+                if (webSearchQuery != null) {
+                    requestGeminiAnswer(
+                        tabId = active.id,
+                        rawQuery = webSearchQuery,
+                        forceRefresh = false,
+                        isPrivate = active.isPrivate
+                    )
+                } else {
+                    clearGeminiAnswer(active.id)
+                }
                 tabManager.updateTab(active.id) {
                     it.copy(
                         url = targetUrl,
@@ -591,7 +627,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val query = UrlResolver.extractKurdSearchQuery(active.url)
         val currentTab = _kurdSearchStates.value[active.id]?.activeTab ?: KurdSearchTab.ALL
         if (currentTab == KurdSearchTab.ALL || currentTab == KurdSearchTab.WEB || currentTab == KurdSearchTab.TOPICS) {
-            executeKurdSearch(active.id, query, active.isPrivate)
+            val geminiFailed = _geminiStates.value[active.id] is GeminiAnswerUiState.Error
+            executeKurdSearch(active.id, query, active.isPrivate, refreshGemini = geminiFailed)
         } else {
             loadSearchCategory(active.id, query, currentTab, forceRefresh = true)
         }
@@ -650,7 +687,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun executeKurdSearch(tabId: String, query: String, isPrivate: Boolean) {
+    private fun executeKurdSearch(
+        tabId: String,
+        query: String,
+        isPrivate: Boolean,
+        refreshGemini: Boolean = false,
+        allowGemini: Boolean = true
+    ) {
+        if (allowGemini) {
+            requestGeminiAnswer(
+                tabId = tabId,
+                rawQuery = query,
+                forceRefresh = refreshGemini,
+                isPrivate = isPrivate
+            )
+        } else {
+            clearGeminiAnswer(tabId)
+        }
         _kurdSearchStates.value = _kurdSearchStates.value + (
             tabId to KurdSearchUiState(
                 query = query,
@@ -704,6 +757,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun goHome() {
         val active = tabState.value.activeTab ?: return
+        clearGeminiAnswer(active.id)
         tabManager.updateTab(active.id) {
             it.copy(url = UrlResolver.HOME_URL, title = "", isLoading = false, progress = 0, lastSearchUrl = null)
         }
@@ -734,6 +788,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (_kurdSearchStates.value[active.id]?.query != query) {
                     executeKurdSearch(active.id, query, active.isPrivate)
+                } else if (!active.isPrivate && currentPrefs.geminiSearchEnabled && _geminiStates.value[active.id] == null) {
+                    val cached = geminiSearchService.getCachedAnswer(query)
+                    if (cached != null) {
+                        val normalized = GeminiSearchService.normalizeQuery(query)
+                        _geminiStates.update { it + (active.id to GeminiAnswerUiState.Success(normalized, cached)) }
+                    }
                 }
                 if (!active.isPrivate) {
                     viewModelScope.launch { persistNormalTabs() }
@@ -797,6 +857,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val wasPrivate = tabState.value.privateTabs.any { it.id == tabId }
         val (privateEnded, removedIds) = tabManager.closeTab(tabId)
         removedIds.forEach {
+            clearGeminiAnswer(it)
             webViewRegistry.destroyTabWebView(it, wasPrivate)
         }
         if (privateEnded) {
@@ -811,6 +872,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeAllTabs(privateSession: Boolean) {
         val (privateEnded, removedIds) = tabManager.closeAllTabs(privateSession)
         removedIds.forEach {
+            clearGeminiAnswer(it)
             webViewRegistry.destroyTabWebView(it, privateSession)
         }
         if (privateEnded) {
@@ -946,6 +1008,165 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setLanguage(language: AppLanguage) = viewModelScope.launch { prefsRepo.setLanguage(language) }
     fun setSearchEngine(id: String) = viewModelScope.launch { prefsRepo.setSearchEngine(id) }
     fun setAdBlockEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAdBlockEnabled(enabled) }
+
+    fun setGeminiSearchEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGeminiSearchEnabled(enabled) }
+        if (enabled) {
+            viewModelScope.launch { geminiSearchService.warmUp(getApplication()) }
+        } else {
+            geminiJobs.values.forEach { it.cancel() }
+            geminiJobs.clear()
+            geminiRequestSeq.clear()
+            geminiSearchService.clearCache()
+            _geminiStates.value = emptyMap()
+        }
+    }
+
+    fun retryGeminiAnswer(tabId: String) {
+        val tab = (tabState.value.normalTabs + tabState.value.privateTabs).firstOrNull { it.id == tabId }
+        val query = _geminiStates.value[tabId]?.queryOrNull
+            ?: UrlResolver.extractSearchQuery(tab?.url)
+            ?: return
+        requestGeminiAnswer(
+            tabId = tabId,
+            rawQuery = query,
+            forceRefresh = true,
+            isPrivate = tab?.isPrivate == true
+        )
+    }
+
+    fun dismissGeminiAnswer(tabId: String) {
+        geminiJobs.remove(tabId)?.cancel()
+        geminiRequestSeq[tabId] = (geminiRequestSeq[tabId] ?: 0L) + 1L
+        val existingQuery = _geminiStates.value[tabId]?.queryOrNull
+        _geminiStates.update { map ->
+            if (existingQuery != null) {
+                map + (tabId to GeminiAnswerUiState.Dismissed(existingQuery))
+            } else {
+                map - tabId
+            }
+        }
+    }
+
+    private fun clearGeminiAnswer(tabId: String) {
+        geminiJobs.remove(tabId)?.cancel()
+        geminiRequestSeq[tabId] = (geminiRequestSeq[tabId] ?: 0L) + 1L
+        _geminiStates.update { map ->
+            if (map.containsKey(tabId)) map - tabId else map
+        }
+    }
+
+    private fun syncGeminiWithWebUrl(tabId: String, url: String) {
+        if (url.isBlank() || url == "about:blank") return
+        val tab = (tabState.value.normalTabs + tabState.value.privateTabs).firstOrNull { it.id == tabId }
+        if (tab == null || tab.isHome || tab.isKurdSearch) return
+        val extracted = UrlResolver.extractSearchQuery(url)
+        if (extracted != null) {
+            val existing = _geminiStates.value[tabId]?.queryOrNull
+            if (existing == null || !GeminiSearchService.normalizeQuery(existing)
+                    .equals(GeminiSearchService.normalizeQuery(extracted), ignoreCase = true)
+            ) {
+                requestGeminiAnswer(
+                    tabId = tabId,
+                    rawQuery = extracted,
+                    forceRefresh = false,
+                    isPrivate = tab.isPrivate
+                )
+            }
+        } else if (_geminiStates.value.containsKey(tabId)) {
+            clearGeminiAnswer(tabId)
+        }
+    }
+
+    private fun requestGeminiAnswer(
+        tabId: String,
+        rawQuery: String,
+        forceRefresh: Boolean,
+        isPrivate: Boolean = false
+    ) {
+        if (!currentPrefs.geminiSearchEnabled || !GeminiSearchService.shouldAnswerQuery(rawQuery)) {
+            clearGeminiAnswer(tabId)
+            return
+        }
+        val query = GeminiSearchService.normalizeQuery(rawQuery)
+        val existing = _geminiStates.value[tabId]
+        if (!forceRefresh && existing != null) {
+            val sameQuery = existing.queryOrNull?.let {
+                GeminiSearchService.normalizeQuery(it).equals(query, ignoreCase = true)
+            } == true
+            if (sameQuery && existing !is GeminiAnswerUiState.Error && existing !is GeminiAnswerUiState.Idle) {
+                return
+            }
+        }
+
+        geminiJobs.remove(tabId)?.cancel()
+        val seq = (geminiRequestSeq[tabId] ?: 0L) + 1L
+        geminiRequestSeq[tabId] = seq
+
+        if (!isPrivate && !forceRefresh) {
+            val cached = geminiSearchService.getCachedAnswer(query)
+            if (cached != null) {
+                _geminiStates.update { it + (tabId to GeminiAnswerUiState.Success(query, cached)) }
+                return
+            }
+        }
+
+        _geminiStates.update { it + (tabId to GeminiAnswerUiState.Loading(query)) }
+
+        geminiJobs[tabId] = viewModelScope.launch {
+            try {
+                val cleaned = geminiSearchService.streamAnswer(
+                    query = query,
+                    forceRefresh = forceRefresh,
+                    allowCache = !isPrivate,
+                    onAttemptStarted = {
+                        _geminiStates.update { map ->
+                            if (geminiRequestSeq[tabId] != seq || map[tabId] is GeminiAnswerUiState.Loading) {
+                                map
+                            } else {
+                                map + (tabId to GeminiAnswerUiState.Loading(query))
+                            }
+                        }
+                    },
+                    onPartial = { partial ->
+                        _geminiStates.update { map ->
+                            if (geminiRequestSeq[tabId] == seq) {
+                                map + (tabId to GeminiAnswerUiState.Streaming(query, partial))
+                            } else {
+                                map
+                            }
+                        }
+                    }
+                )
+                if (geminiRequestSeq[tabId] != seq) return@launch
+                if (cleaned.isNotEmpty()) {
+                    _geminiStates.update { it + (tabId to GeminiAnswerUiState.Success(query, cleaned)) }
+                } else {
+                    val msg = stringsFor(currentPrefs.language).geminiEmptyError
+                    _geminiStates.update { it + (tabId to GeminiAnswerUiState.Error(query, msg)) }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("BrowserViewModel", "Gemini search answer timed out for tab=$tabId", e)
+                if (geminiRequestSeq[tabId] == seq) {
+                    val msg = stringsFor(currentPrefs.language).geminiTimeoutError
+                    _geminiStates.update { it + (tabId to GeminiAnswerUiState.Error(query, msg)) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("BrowserViewModel", "Gemini search answer failed for tab=$tabId", e)
+                if (geminiRequestSeq[tabId] == seq) {
+                    val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: stringsFor(currentPrefs.language).geminiUnavailableError
+                    _geminiStates.update { it + (tabId to GeminiAnswerUiState.Error(query, msg)) }
+                }
+            } finally {
+                if (geminiRequestSeq[tabId] == seq) {
+                    geminiJobs.remove(tabId)
+                }
+            }
+        }
+    }
     fun setRecordHistory(enabled: Boolean) = viewModelScope.launch { prefsRepo.setRecordHistory(enabled) }
 
     fun setRememberSessionOnClose(enabled: Boolean) {
@@ -1329,6 +1550,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        geminiJobs.values.forEach { it.cancel() }
+        geminiJobs.clear()
         activePermissionRequest?.let { runCatching { it.onDecision(emptySet()) } }
         activePermissionRequest = null
         while (permissionQueue.isNotEmpty()) {
