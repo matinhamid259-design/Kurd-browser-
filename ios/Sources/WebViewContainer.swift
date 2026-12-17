@@ -6,12 +6,22 @@ struct WebViewContainer: UIViewRepresentable {
     let tab: IOSTab
     @ObservedObject var store: BrowserStore
 
+    static var safariUserAgent: String {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        }
+        return "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(tabId: tab.id, isPrivate: tab.isPrivate, store: store)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         if let existing = store.webViewPool.get(tab.id) {
+            if existing.customUserAgent == nil {
+                existing.customUserAgent = Self.safariUserAgent
+            }
             existing.navigationDelegate = context.coordinator
             existing.uiDelegate = context.coordinator
             context.coordinator.lastLoadedURL = existing.url?.absoluteString ?? tab.urlString
@@ -29,9 +39,11 @@ struct WebViewContainer: UIViewRepresentable {
         config.websiteDataStore = tab.isPrivate ? .nonPersistent() : .default()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = Self.safariUserAgent
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -142,6 +154,7 @@ struct WebViewContainer: UIViewRepresentable {
             }
             if store.adBlockEnabled,
                let host = url.host?.lowercased(),
+               !store.isAuthPopupHost(host),
                let pageHost = webView.url?.host?.lowercased(),
                host != pageHost,
                store.blockedAdHosts.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
@@ -242,8 +255,30 @@ struct WebViewContainer: UIViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if navigationAction.targetFrame == nil,
-               let url = navigationAction.request.url,
+            guard navigationAction.targetFrame == nil else { return nil }
+            let url = navigationAction.request.url
+            let host = url?.host?.lowercased() ?? ""
+            let isPopupWindow = windowFeatures.width != nil ||
+                windowFeatures.height != nil ||
+                url == nil ||
+                url?.absoluteString == "about:blank" ||
+                store.isAuthPopupHost(host)
+
+            if isPopupWindow {
+                configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+                let popup = WKWebView(frame: .zero, configuration: configuration)
+                popup.customUserAgent = WebViewContainer.safariUserAgent
+                let popupCoord = PopupWebViewCoordinator(store: store)
+                popup.navigationDelegate = popupCoord
+                popup.uiDelegate = popupCoord
+                popup.allowsBackForwardNavigationGestures = true
+                DispatchQueue.main.async {
+                    self.store.presentPopupWebView(popup, coordinator: popupCoord, host: host)
+                }
+                return popup
+            }
+
+            if let url = url,
                let scheme = url.scheme?.lowercased(),
                scheme == "http" || scheme == "https" {
                 let target = url.absoluteString
@@ -274,4 +309,65 @@ struct WebViewContainer: UIViewRepresentable {
             }
         }
     }
+}
+
+final class PopupWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    weak var store: BrowserStore?
+
+    init(store: BrowserStore) {
+        self.store = store
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        if let scheme = url.scheme?.lowercased(),
+           !["http", "https", "about", "blob", "data"].contains(scheme) {
+            decisionHandler(.cancel)
+            return
+        }
+        if let host = url.host, !host.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                self?.store?.popupHost = host
+            }
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let host = webView.url?.host ?? ""
+        if !host.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                self?.store?.popupHost = host
+            }
+        }
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        DispatchQueue.main.async { [weak self] in
+            self?.store?.closePopupWebView()
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        DispatchQueue.main.async { [weak self] in
+            self?.store?.closePopupWebView()
+        }
+    }
+}
+
+struct PopupWebViewRepresentable: UIViewRepresentable {
+    let webView: WKWebView
+
+    func makeUIView(context: Context) -> WKWebView {
+        webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }

@@ -4,9 +4,9 @@ Original, ad-free-by-default cross-platform web browser for **Android (9+)**, **
 
 ### Install (No coding, no ZIP)
 Open the **Releases** section on the right side of this GitHub repository and pick your device:
-- **Android (9+):** Tap **`KURD-Browser-v1.6-android.apk`**
-- **Windows 10 & 11 (64-bit / ARM64):** Download **`KURD-Browser-v1.6-windows-x64-setup.exe`** (self-contained installer with Start Menu & Desktop shortcuts — no .NET download required)
-- **iOS 18+ (iPhone & iPad):** Download **`KURD-Browser-v1.6-ios18-unsigned.ipa`** (install via AltStore, SideStore, or Sideloadly with your Apple ID — Apple blocks installing `.ipa` files directly from Safari)
+- **Android (9+):** Tap **`KURD-Browser-v1.7-android.apk`**
+- **Windows 10 & 11 (64-bit / ARM64):** Download **`KURD-Browser-v1.7-windows-x64-setup.exe`** (self-contained installer with Start Menu & Desktop shortcuts — no .NET download required)
+- **iOS 18+ (iPhone & iPad):** Download **`KURD-Browser-v1.7-ios18-unsigned.ipa`** (install via AltStore, SideStore, or Sideloadly with your Apple ID — Apple blocks installing `.ipa` files directly from Safari)
 
 > **Do not** download `Source code (zip)` or `Source code (tar.gz)` — GitHub adds those automatically and they are not installable apps.
 
@@ -51,7 +51,7 @@ We evaluated cross-platform UI frameworks versus platform-native web engines and
 - **Note on Google Sign-In**: Optional Google Sign-In uses `app/google-services.json` and Jetpack Credential Manager. Bookmarks, history, downloads, and themes are stored locally on-device.
 
 ### 2. Windows 10 & Windows 11 (`.exe` Installer)
-- **End-user install:** Download **`KURD-Browser-v1.6-windows-x64-setup.exe`** from GitHub **Releases** and double-click it (works on Windows 10 1809+ and Windows 11, including Windows 11 ARM64). If Windows SmartScreen warns that the installer is unsigned, click **More info → Run anyway**. Microsoft Edge WebView2 Runtime is pre-installed on Windows 11 and most Windows 10 PCs (if missing, KURD Browser offers a direct download button).
+- **End-user install:** Download **`KURD-Browser-v1.7-windows-x64-setup.exe`** from GitHub **Releases** and double-click it (works on Windows 10 1809+ and Windows 11, including Windows 11 ARM64). If Windows SmartScreen warns that the installer is unsigned, click **More info → Run anyway**. Microsoft Edge WebView2 Runtime is pre-installed on Windows 11 and most Windows 10 PCs (if missing, KURD Browser offers a direct download button).
 - **Build & package from source** (on Windows with [.NET 8 SDK](https://dotnet.microsoft.com/download) and [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
   ```powershell
   dotnet publish windows/KurdBrowser.csproj -c Release -r win-x64 --self-contained true -o windows/publish/win-x64
@@ -59,7 +59,7 @@ We evaluated cross-platform UI frameworks versus platform-native web engines and
   ```
 
 ### 3. iPhone & iPad (iOS 18+ `.ipa`)
-- **End-user install:** Download **`KURD-Browser-v1.6-ios18-unsigned.ipa`** from GitHub **Releases** and sideload it using **AltStore**, **SideStore**, or **Sideloadly** (Apple does not allow installing `.ipa` files directly by tapping them in Safari). After installing, go to **Settings → General → VPN & Device Management** on your iPhone/iPad and trust your profile.
+- **End-user install:** Download **`KURD-Browser-v1.7-ios18-unsigned.ipa`** from GitHub **Releases** and sideload it using **AltStore**, **SideStore**, or **Sideloadly** (Apple does not allow installing `.ipa` files directly by tapping them in Safari). After installing, go to **Settings → General → VPN & Device Management** on your iPhone/iPad and trust your profile.
 - **Build from source** (on macOS with Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen)):
   ```bash
   cd ios
@@ -78,7 +78,7 @@ We evaluated cross-platform UI frameworks versus platform-native web engines and
 1. **Multi-Platform Build Environment**: The Android application (`app/`) is compiled and tested in this Linux Android build environment. The Windows (`windows/`) and iOS (`ios/`) projects require Windows/.NET and macOS/Xcode respectively to compile and package executables/IPAs.
 2. **Private Browsing**: Private tabs do not record history, form data, or saved tab state, and closing private tabs clears session cookies/storage (`WKWebsiteDataStore.nonPersistent()` on iOS, separate `UserDataFolder` on Windows WebView2, session cookie & storage clearing on Android WebView). Private mode does **not** hide your IP address or traffic from your ISP, local network, or visited websites (it is not a VPN or Tor).
 3. **Ad-Blocking**: KURD Browser never injects its own ads, pop-ups, or sponsored cards. The built-in host/tracker blocker filters known ad networks locally, though some first-party ads may still appear or certain embedded site widgets may break when blocking is enabled.
-4. **Google Sign-In & Cloud Sync**: Google Sign-In is optional and shows your account profile locally. Cloud sync is **not** enabled; bookmarks, history, themes, and downloads stay on your device.
+4. **Google Sign-In & Cloud Sync**: Signing in on Google's website inside KURD Browser keeps you signed in across Gmail, YouTube, Drive, and websites using "Continue with Google" in all normal tabs (via the browser's shared cookie store and OAuth popup support). Optional native profile sign-in shows your account profile locally. Cloud sync is **not** enabled; bookmarks, history, themes, and downloads stay on your device.
 
 ---
 

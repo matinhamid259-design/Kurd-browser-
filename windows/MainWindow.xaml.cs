@@ -73,6 +73,22 @@ namespace KurdBrowser.Windows
             "taboola.com",
             "outbrain.com"
         };
+        private static readonly HashSet<string> _allowedAuthHosts = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "accounts.google.com",
+            "accounts.youtube.com",
+            "apis.google.com",
+            "oauth2.googleapis.com",
+            "ssl.gstatic.com",
+            "myaccount.google.com",
+            "login.microsoftonline.com",
+            "login.live.com",
+            "appleid.apple.com"
+        };
+
+        private static bool IsAuthPopupHost(string host) =>
+            _allowedAuthHosts.Contains(host) ||
+            host.EndsWith(".accounts.google.com", StringComparison.OrdinalIgnoreCase);
 
         private Task<CoreWebView2Environment>? _defaultEnvTask;
         private string? _activeTabId;
@@ -150,6 +166,7 @@ namespace KurdBrowser.Windows
                 core.WebResourceRequested += (_, args) =>
                 {
                     if (Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var reqUri) &&
+                        !IsAuthPopupHost(reqUri.Host) &&
                         _blockedAdHosts.Any(b =>
                             reqUri.Host.Equals(b, StringComparison.OrdinalIgnoreCase) ||
                             reqUri.Host.EndsWith("." + b, StringComparison.OrdinalIgnoreCase)))
@@ -163,6 +180,12 @@ namespace KurdBrowser.Windows
                     if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var targetUri) &&
                         (targetUri.Scheme == Uri.UriSchemeHttp || targetUri.Scheme == Uri.UriSchemeHttps))
                     {
+                        // Let WebView2 handle OAuth/sized popups natively so window.opener and shared cookies work.
+                        if ((args.WindowFeatures != null && args.WindowFeatures.HasSize) ||
+                            IsAuthPopupHost(targetUri.Host))
+                        {
+                            return;
+                        }
                         args.Handled = true;
                         _ = CreateTabAsync(targetUri.ToString(), tab.IsPrivate);
                     }
@@ -759,6 +782,7 @@ namespace KurdBrowser.Windows
             if (_bookmarks.Count == 0)
             {
                 _bookmarks.Add(new LocalBookmark { Title = "DuckDuckGo", Url = "https://duckduckgo.com" });
+                _bookmarks.Add(new LocalBookmark { Title = "Google Sign-In", Url = "https://accounts.google.com" });
                 _bookmarks.Add(new LocalBookmark { Title = "Kurdish Wiki", Url = "https://ckb.wikipedia.org" });
                 _bookmarks.Add(new LocalBookmark { Title = "GitHub", Url = "https://github.com" });
             }

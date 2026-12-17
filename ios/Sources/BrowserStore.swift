@@ -158,6 +158,7 @@ private struct SavedNormalTab: Codable {
 
 final class BrowserStore: ObservableObject {
     static let homeURL = "kurd://home"
+    static let googleSignInURL = "https://accounts.google.com/"
 
     @Published var normalTabs: [IOSTab] = []
     @Published var privateTabs: [IOSTab] = []
@@ -170,6 +171,9 @@ final class BrowserStore: ObservableObject {
     @Published var adBlockEnabled: Bool = true { didSet { savePreferences() } }
     @Published var themePreset: IOSThemePreset = .system { didSet { savePreferences() } }
     @Published var searchEngineBase: String = "https://duckduckgo.com/?q="
+    @Published var popupWebView: WKWebView? = nil
+    @Published var popupHost: String = ""
+    var popupCoordinator: PopupWebViewCoordinator? = nil
 
     let webViewPool = IOSWebViewPool()
     let downloadHandler = IOSDownloadHandler()
@@ -185,6 +189,39 @@ final class BrowserStore: ObservableObject {
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
         "adnxs.com", "taboola.com", "outbrain.com", "criteo.com"
     ]
+
+    let allowedAuthHosts: Set<String> = [
+        "accounts.google.com", "accounts.youtube.com", "apis.google.com",
+        "oauth2.googleapis.com", "ssl.gstatic.com", "myaccount.google.com",
+        "login.microsoftonline.com", "login.live.com", "appleid.apple.com"
+    ]
+
+    func isAuthPopupHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return allowedAuthHosts.contains(lower) || lower.hasSuffix(".accounts.google.com")
+    }
+
+    func presentPopupWebView(_ webView: WKWebView, coordinator: PopupWebViewCoordinator, host: String) {
+        if let existing = popupWebView, existing !== webView {
+            existing.stopLoading()
+            existing.navigationDelegate = nil
+            existing.uiDelegate = nil
+        }
+        popupCoordinator = coordinator
+        popupHost = host
+        popupWebView = webView
+    }
+
+    func closePopupWebView() {
+        if let existing = popupWebView {
+            existing.stopLoading()
+            existing.navigationDelegate = nil
+            existing.uiDelegate = nil
+        }
+        popupWebView = nil
+        popupCoordinator = nil
+        popupHost = ""
+    }
 
     private var isLoadingState = false
 

@@ -1,7 +1,6 @@
 package com.example
 
 import com.example.adblock.AdBlockerEngine
-import com.example.ai.KurdMiniAiService
 import com.example.downloads.RealDownloadManager
 import com.example.engine.WebViewRegistry
 import com.example.localization.AppLanguage
@@ -163,16 +162,29 @@ class KurdBrowserUnitTest {
     }
 
     @Test
-    fun `kurd mini ai extracts remember notes cleanly without capturing plain queries`() {
-        assertEquals(
-            "my favorite team is Barcelona",
-            KurdMiniAiService.extractRememberNote("remember that my favorite team is Barcelona")
-        )
-        assertEquals(
-            "math formula area of circle",
-            KurdMiniAiService.extractRememberNote("Remember: math formula area of circle")
-        )
-        assertEquals(null, KurdMiniAiService.extractRememberNote("2+2"))
+    fun `google login strips wv token, detects session cookies, and bypasses ad blocker`() {
+        val rawWebViewUa =
+            "Mozilla/5.0 (Linux; Android 14; 2201116SG Build/UKQ1.230804.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36"
+        val sanitized = WebViewRegistry.sanitizeMobileUserAgent(rawWebViewUa)
+        assertFalse(sanitized.contains("; wv"))
+        assertFalse(sanitized.contains("Version/4.0"))
+        assertTrue(sanitized.contains("Chrome/131.0.6778.135"))
+        assertTrue(sanitized.contains("Mobile Safari/537.36"))
+
+        assertTrue(WebViewRegistry.sanitizeMobileUserAgent(null).contains("Chrome/"))
+        assertTrue(WebViewRegistry.hasGoogleSessionCookie("PREF=abc; SID=xyz123; NID=99"))
+        assertTrue(WebViewRegistry.hasGoogleSessionCookie("__Secure-1PSID=token_value"))
+        assertFalse(WebViewRegistry.hasGoogleSessionCookie("NID=99; CONSENT=YES+"))
+        assertFalse(WebViewRegistry.hasGoogleSessionCookie(null))
+
+        assertTrue(WebViewRegistry.isAuthPopupHost("accounts.google.com"))
+        assertTrue(WebViewRegistry.isAuthPopupHost("login.microsoftonline.com"))
+        assertFalse(WebViewRegistry.isAuthPopupHost("example.com"))
+
+        assertFalse(AdBlockerEngine.shouldBlock("https://accounts.google.com/o/oauth2/v2/auth", "github.com"))
+        assertFalse(AdBlockerEngine.shouldBlock("https://apis.google.com/js/platform.js", "example.com"))
+        assertFalse(AdBlockerEngine.shouldBlock("https://oauth2.googleapis.com/token", "example.com"))
+        assertFalse(AdBlockerEngine.shouldBlock("https://ssl.gstatic.com/accounts/ui/avatar.png", "example.com"))
     }
 
     @Test

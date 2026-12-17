@@ -12,6 +12,15 @@ import java.net.URI
  * scripts may still appear, and aggressive blocking can occasionally break embedded widgets.
  */
 object AdBlockerEngine {
+    private val allowedAuthHosts = hashSetOf(
+        "accounts.google.com",
+        "accounts.youtube.com",
+        "apis.google.com",
+        "oauth2.googleapis.com",
+        "ssl.gstatic.com",
+        "myaccount.google.com"
+    )
+
     private val blockedExactHosts = hashSetOf(
         "doubleclick.net",
         "adservice.google.com",
@@ -111,6 +120,7 @@ object AdBlockerEngine {
             return false
         }
         val host = uri.host?.lowercase() ?: return false
+        if (allowedAuthHosts.contains(host)) return false
         // Never block the top-level page host itself when the user explicitly navigates to it.
         if (pageHost != null && host == pageHost.lowercase()) return false
 

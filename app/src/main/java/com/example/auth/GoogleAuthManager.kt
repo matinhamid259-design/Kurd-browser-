@@ -11,6 +11,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -51,9 +52,15 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
 }
 
 object GoogleAuthManager {
+    const val GOOGLE_WEB_SIGN_IN_URL =
+        "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F"
+    const val GOOGLE_WEB_SIGN_OUT_URL = "https://accounts.google.com/Logout"
+
     private const val TAG = "KurdGoogleAuth"
     private const val UNAVAILABLE_MESSAGE =
-        "Google Sign-In is not available on this device. You can keep using KURD Browser in Guest mode."
+        "Google account picker is unavailable on this device or build. Use \"Sign in on Google Website\" below to log in for YouTube, Gmail, and all websites."
+    private const val NO_ACCOUNT_OR_FAILED_MESSAGE =
+        "Could not complete Google account picker sign-in. Tap \"Sign in on Google Website\" below to log in for YouTube, Gmail, and all websites."
 
     private fun firebaseAuthOrNull(): FirebaseAuth? = runCatching { Firebase.auth }
         .onFailure { Log.w(TAG, "FirebaseAuth unavailable: ${it.message}") }
@@ -158,11 +165,26 @@ object GoogleAuthManager {
             return
         }
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+        val primaryRequest = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+        val fallbackOption = GetGoogleIdOption.Builder()
+            .setServerClientId(clientId)
+            .setFilterByAuthorizedAccounts(false)
+            .setAutoSelectEnabled(false)
+            .build()
+        val fallbackRequest = GetCredentialRequest.Builder().addCredentialOption(fallbackOption).build()
 
         scope.launch {
             try {
-                val result = credentialManager.getCredential(activity, request)
+                val result = try {
+                    credentialManager.getCredential(activity, primaryRequest)
+                } catch (e: GetCredentialCancellationException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (firstError: Throwable) {
+                    Log.w(TAG, "Primary Google Sign-In failed (${firstError.javaClass.simpleName}); retrying with GetGoogleIdOption", firstError)
+                    credentialManager.getCredential(activity, fallbackRequest)
+                }
                 val cred = result.credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
@@ -174,11 +196,14 @@ object GoogleAuthManager {
                         onError("Sign-in succeeded but profile is unavailable.")
                     }
                 } else {
-                    onError("Unexpected credential type received.")
+                    onError(NO_ACCOUNT_OR_FAILED_MESSAGE)
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
                 onCancelled()
+            } catch (e: NoCredentialException) {
+                Log.w(TAG, "No Google credential available: ${e.message}", e)
+                onError(NO_ACCOUNT_OR_FAILED_MESSAGE)
             } catch (e: GetCredentialProviderConfigurationException) {
                 Log.w(TAG, "Google Sign-In provider unavailable: ${e.message}", e)
                 onError(UNAVAILABLE_MESSAGE)
@@ -189,7 +214,7 @@ object GoogleAuthManager {
                 throw e
             } catch (t: Throwable) {
                 Log.e(TAG, "Google Sign-In failed", t)
-                onError(t.localizedMessage ?: "Google Sign-In failed.")
+                onError(NO_ACCOUNT_OR_FAILED_MESSAGE)
             }
         }
     }

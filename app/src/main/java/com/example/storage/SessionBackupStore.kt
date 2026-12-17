@@ -14,14 +14,12 @@ data class SyncPrefsSnapshot(
     val adBlockEnabled: Boolean,
     val recordHistory: Boolean,
     val rememberSessionOnClose: Boolean,
-    val miniAiSearchEnabled: Boolean,
-    val activeThemeId: String,
-    val aiMemories: List<String>
+    val activeThemeId: String
 )
 
 /**
  * Synchronous SharedPreferences mirror backed by commit() so critical browser state
- * (setup completion, open tabs, closed tabs, settings, and guest AI notes) survives
+ * (setup completion, open tabs, closed tabs, and settings) survives
  * immediate swipe-away, abrupt process kill, or interrupted DataStore writes.
  */
 class SessionBackupStore(context: Context) {
@@ -47,9 +45,7 @@ class SessionBackupStore(context: Context) {
             .putBoolean(KEY_AD_BLOCK, browserPrefs.adBlockEnabled)
             .putBoolean(KEY_RECORD_HISTORY, browserPrefs.recordHistory)
             .putBoolean(KEY_REMEMBER_SESSION, browserPrefs.rememberSessionOnClose)
-            .putBoolean(KEY_MINI_AI, browserPrefs.miniAiSearchEnabled)
             .putString(KEY_ACTIVE_THEME, browserPrefs.activeThemeId)
-            .putString(KEY_AI_MEMORIES, stringsToJson(browserPrefs.aiMemories))
             .commit()
     }
 
@@ -62,9 +58,7 @@ class SessionBackupStore(context: Context) {
             adBlockEnabled = prefs.getBoolean(KEY_AD_BLOCK, true),
             recordHistory = prefs.getBoolean(KEY_RECORD_HISTORY, true),
             rememberSessionOnClose = prefs.getBoolean(KEY_REMEMBER_SESSION, true),
-            miniAiSearchEnabled = prefs.getBoolean(KEY_MINI_AI, true),
-            activeThemeId = prefs.getString(KEY_ACTIVE_THEME, null) ?: "kurd_default",
-            aiMemories = stringsFromJson(prefs.getString(KEY_AI_MEMORIES, null))
+            activeThemeId = prefs.getString(KEY_ACTIVE_THEME, null) ?: "kurd_default"
         )
     }
 
@@ -76,21 +70,11 @@ class SessionBackupStore(context: Context) {
             .commit()
     }
 
-    fun saveAiMemoriesSync(memories: List<String>) {
-        prefs.edit()
-            .putBoolean(KEY_HAS_SNAPSHOT, true)
-            .putString(KEY_AI_MEMORIES, stringsToJson(memories))
-            .commit()
-    }
-
     fun loadSavedTabs(): List<SavedTabEntity> =
         savedTabsFromJson(prefs.getString(KEY_SAVED_TABS, null))
 
     fun loadClosedTabs(): List<ClosedTabRecord> =
         closedTabsFromJson(prefs.getString(KEY_CLOSED_TABS, null))
-
-    fun loadAiMemories(): List<String> =
-        stringsFromJson(prefs.getString(KEY_AI_MEMORIES, null))
 
     companion object {
         private const val PREFS_NAME = "kurd_browser_sync_state"
@@ -101,11 +85,9 @@ class SessionBackupStore(context: Context) {
         private const val KEY_AD_BLOCK = "ad_block"
         private const val KEY_RECORD_HISTORY = "record_history"
         private const val KEY_REMEMBER_SESSION = "remember_session"
-        private const val KEY_MINI_AI = "mini_ai"
         private const val KEY_ACTIVE_THEME = "active_theme"
         private const val KEY_SAVED_TABS = "saved_tabs"
         private const val KEY_CLOSED_TABS = "closed_tabs"
-        private const val KEY_AI_MEMORIES = "ai_memories"
 
         fun savedTabsToJson(tabs: List<SavedTabEntity>): String {
             val arr = JSONArray()
@@ -193,27 +175,6 @@ class SessionBackupStore(context: Context) {
                                 )
                             )
                         }
-                    }
-                }
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
-
-        fun stringsToJson(list: List<String>): String {
-            val arr = JSONArray()
-            list.take(25).forEach { arr.put(it) }
-            return arr.toString()
-        }
-
-        fun stringsFromJson(raw: String?): List<String> {
-            if (raw.isNullOrBlank()) return emptyList()
-            return try {
-                val arr = JSONArray(raw)
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val value = arr.optString(i).trim()
-                        if (value.isNotEmpty()) add(value)
                     }
                 }
             } catch (_: Exception) {

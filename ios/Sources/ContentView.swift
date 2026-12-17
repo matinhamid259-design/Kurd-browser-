@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 private enum LibrarySection: Int, CaseIterable {
     case bookmarks, history, downloads
@@ -91,6 +92,41 @@ struct ContentView: View {
         .sheet(isPresented: $showLibrary) {
             librarySheet
         }
+        .overlay {
+            if let popup = store.popupWebView {
+                popupOverlay(popup)
+            }
+        }
+    }
+
+    private func popupOverlay(_ webView: WKWebView) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.green)
+                Text(store.popupHost.isEmpty ? (store.isKurdish ? "چوونەژوورەوە" : "Sign in") : store.popupHost)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    store.closePopupWebView()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityLabel(store.isKurdish ? "داخستن" : "Close")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(chromeBackground)
+            Divider()
+            PopupWebViewRepresentable(webView: webView)
+                .id(ObjectIdentifier(webView))
+        }
+        .background(chromeBackground.ignoresSafeArea())
     }
 
     private var addressBar: some View {
@@ -150,6 +186,11 @@ struct ContentView: View {
                     store.newTab(isPrivate: true)
                 } label: {
                     Label(store.isKurdish ? "تابی تایبەت" : "New Private Tab", systemImage: "eye.slash")
+                }
+                Button {
+                    store.newTab(url: BrowserStore.googleSignInURL, isPrivate: false)
+                } label: {
+                    Label(store.isKurdish ? "چوونەژوورەوە بە گووگڵ" : "Sign in to Google", systemImage: "person.crop.circle")
                 }
                 Divider()
                 Button {

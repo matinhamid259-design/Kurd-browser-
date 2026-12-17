@@ -134,8 +134,6 @@ fun BrowserScreen(
     onSelectSearchTab: (KurdSearchTab) -> Unit,
     onSubmitKurdSearch: (String) -> Unit,
     onRetryKurdSearch: () -> Unit,
-    onRetryMiniAi: () -> Unit,
-    onRememberMiniAi: (query: String, answer: String) -> Unit,
     onRefreshFootball: () -> Unit,
     onSuggestionsQuery: (String) -> Unit,
     onClearSuggestions: () -> Unit,
@@ -703,9 +701,7 @@ fun BrowserScreen(
                                 onOpenUrl = { url -> onNavigateInput(url) },
                                 onOpenInNewTab = { url -> onOpenNewTab(url, activeTab.isPrivate, true) },
                                 onDownloadImage = onDownloadUrl,
-                                onRetry = onRetryKurdSearch,
-                                onRetryMiniAi = onRetryMiniAi,
-                                onRememberMiniAi = onRememberMiniAi
+                                onRetry = onRetryKurdSearch
                             )
                         }
                         else -> {

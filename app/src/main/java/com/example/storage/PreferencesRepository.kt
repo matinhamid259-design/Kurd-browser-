@@ -32,7 +32,6 @@ data class BrowserPreferences(
     val adBlockEnabled: Boolean = true,
     val recordHistory: Boolean = true,
     val rememberSessionOnClose: Boolean = true,
-    val miniAiSearchEnabled: Boolean = true,
     val desktopModeDefault: Boolean = false,
     val activeThemeId: String = "kurd_default",
     val savedThemes: List<BrowserThemeConfig> = BrowserThemeConfig.DefaultThemes,
@@ -40,8 +39,7 @@ data class BrowserPreferences(
     val defaultMicPermission: PermissionDecision = PermissionDecision.ASK,
     val defaultLocationPermission: PermissionDecision = PermissionDecision.ASK,
     val defaultNotificationPermission: PermissionDecision = PermissionDecision.ASK,
-    val savedClosedTabs: List<ClosedTabRecord> = emptyList(),
-    val aiMemories: List<String> = emptyList()
+    val savedClosedTabs: List<ClosedTabRecord> = emptyList()
 ) {
     val activeTheme: BrowserThemeConfig
         get() = savedThemes.firstOrNull { it.id == activeThemeId }
@@ -56,12 +54,10 @@ class PreferencesRepository(private val context: Context) {
         val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")
         val RECORD_HISTORY = booleanPreferencesKey("record_history")
         val REMEMBER_SESSION = booleanPreferencesKey("remember_session_on_close")
-        val MINI_AI_SEARCH = booleanPreferencesKey("mini_ai_search_enabled")
         val DESKTOP_MODE = booleanPreferencesKey("desktop_mode")
         val ACTIVE_THEME_ID = stringPreferencesKey("active_theme_id")
         val SAVED_THEMES_JSON = stringPreferencesKey("saved_themes_json")
         val SAVED_CLOSED_TABS_JSON = stringPreferencesKey("saved_closed_tabs_json")
-        val AI_MEMORIES_JSON = stringPreferencesKey("ai_memories_json")
         val DEF_CAMERA = stringPreferencesKey("def_camera")
         val DEF_MIC = stringPreferencesKey("def_mic")
         val DEF_LOCATION = stringPreferencesKey("def_location")
@@ -82,7 +78,6 @@ class PreferencesRepository(private val context: Context) {
             adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
             recordHistory = prefs[Keys.RECORD_HISTORY] ?: true,
             rememberSessionOnClose = prefs[Keys.REMEMBER_SESSION] ?: true,
-            miniAiSearchEnabled = prefs[Keys.MINI_AI_SEARCH] ?: true,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE] ?: false,
             activeThemeId = activeId,
             savedThemes = themes,
@@ -90,8 +85,7 @@ class PreferencesRepository(private val context: Context) {
             defaultMicPermission = parseDecision(prefs[Keys.DEF_MIC]),
             defaultLocationPermission = parseDecision(prefs[Keys.DEF_LOCATION]),
             defaultNotificationPermission = parseDecision(prefs[Keys.DEF_NOTIFICATIONS]),
-            savedClosedTabs = closedTabsFromJson(prefs[Keys.SAVED_CLOSED_TABS_JSON]),
-            aiMemories = aiMemoriesFromJson(prefs[Keys.AI_MEMORIES_JSON])
+            savedClosedTabs = closedTabsFromJson(prefs[Keys.SAVED_CLOSED_TABS_JSON])
         )
     }
 
@@ -160,55 +154,8 @@ class PreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.RECORD_HISTORY] = enabled }
     }
 
-    private fun aiMemoriesFromJson(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val value = arr.optString(i).trim()
-                    if (value.isNotEmpty()) add(value)
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun aiMemoriesToJson(list: List<String>): String {
-        val arr = JSONArray()
-        list.take(25).forEach { arr.put(it) }
-        return arr.toString()
-    }
-
     suspend fun setRememberSessionOnClose(enabled: Boolean) {
         context.dataStore.edit { it[Keys.REMEMBER_SESSION] = enabled }
-    }
-
-    suspend fun setMiniAiSearchEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.MINI_AI_SEARCH] = enabled }
-    }
-
-    suspend fun addAiMemory(note: String) {
-        val clean = note.trim().take(200)
-        if (clean.isEmpty()) return
-        context.dataStore.edit { prefs ->
-            val current = aiMemoriesFromJson(prefs[Keys.AI_MEMORIES_JSON])
-            val updated = (listOf(clean) + current.filterNot { it.equals(clean, ignoreCase = true) }).take(25)
-            prefs[Keys.AI_MEMORIES_JSON] = aiMemoriesToJson(updated)
-        }
-    }
-
-    suspend fun removeAiMemory(note: String) {
-        context.dataStore.edit { prefs ->
-            val current = aiMemoriesFromJson(prefs[Keys.AI_MEMORIES_JSON])
-            val updated = current.filterNot { it == note }
-            prefs[Keys.AI_MEMORIES_JSON] = aiMemoriesToJson(updated)
-        }
-    }
-
-    suspend fun clearAiMemories() {
-        context.dataStore.edit { it[Keys.AI_MEMORIES_JSON] = "[]" }
     }
 
     suspend fun saveClosedTabs(closedTabs: List<ClosedTabRecord>) {
@@ -252,11 +199,9 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.AD_BLOCK_ENABLED] = target.adBlockEnabled
             it[Keys.RECORD_HISTORY] = target.recordHistory
             it[Keys.REMEMBER_SESSION] = target.rememberSessionOnClose
-            it[Keys.MINI_AI_SEARCH] = target.miniAiSearchEnabled
             it[Keys.ACTIVE_THEME_ID] = target.activeThemeId
             it[Keys.SAVED_THEMES_JSON] = BrowserThemeConfig.listToJson(target.savedThemes)
             it[Keys.SAVED_CLOSED_TABS_JSON] = closedTabsToJson(target.savedClosedTabs)
-            it[Keys.AI_MEMORIES_JSON] = aiMemoriesToJson(target.aiMemories)
         }
     }
 }

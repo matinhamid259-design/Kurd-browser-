@@ -17,19 +17,39 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -38,6 +58,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
 import com.example.downloads.RealDownloadManager
+import com.example.localization.LocalBrowserStrings
 import com.example.localization.stringsFor
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.BrowserScreen
@@ -136,6 +157,9 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
     val isDefaultBrowser by viewModel.isDefaultBrowser.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val fullscreenVideoView by viewModel.fullscreenVideoView.collectAsStateWithLifecycle()
+    val popupWebView by viewModel.popupWebView.collectAsStateWithLifecycle()
+    val popupHost by viewModel.popupHost.collectAsStateWithLifecycle()
+    val isGoogleWebSignedIn by viewModel.isGoogleWebSignedIn.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeTabId = tabState.activeTab?.id
@@ -218,6 +242,10 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                     onLanguageSelected = viewModel::setLanguage,
                     onSearchEngineSelected = viewModel::setSearchEngine,
                     onRefreshDefaultBrowser = viewModel::refreshDefaultBrowserStatus,
+                    onOpenGoogleWebSignIn = {
+                        viewModel.setSetupCompleted(true)
+                        viewModel.openGoogleWebSignIn()
+                    },
                     onFinishSetup = { viewModel.setSetupCompleted(true) }
                 )
             } else {
@@ -254,8 +282,6 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             onSelectSearchTab = viewModel::selectKurdSearchTab,
                             onSubmitKurdSearch = viewModel::submitKurdSearchQuery,
                             onRetryKurdSearch = viewModel::retryKurdSearch,
-                            onRetryMiniAi = viewModel::retryMiniAi,
-                            onRememberMiniAi = viewModel::rememberMiniAiAnswer,
                             onRefreshFootball = viewModel::refreshFootballNews,
                             onSuggestionsQuery = viewModel::updateSuggestions,
                             onClearSuggestions = viewModel::clearSuggestions,
@@ -339,6 +365,7 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                         BrowserDestination.SETTINGS -> SettingsScreen(
                             preferences = preferences,
                             authProfile = authProfile,
+                            isGoogleWebSignedIn = isGoogleWebSignedIn,
                             isDefaultBrowser = isDefaultBrowser,
                             sitePermissions = sitePermissions,
                             onBack = { viewModel.navigateTo(BrowserDestination.BROWSER) },
@@ -346,9 +373,8 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                             onSearchEngineSelected = viewModel::setSearchEngine,
                             onAdBlockToggled = viewModel::setAdBlockEnabled,
                             onRememberSessionToggled = viewModel::setRememberSessionOnClose,
-                            onMiniAiToggled = viewModel::setMiniAiSearchEnabled,
-                            onRemoveAiMemory = viewModel::removeAiMemory,
-                            onClearAiMemories = viewModel::clearAiMemories,
+                            onOpenGoogleWebSignIn = viewModel::openGoogleWebSignIn,
+                            onSignOutGoogleWeb = viewModel::signOutGoogleWeb,
                             onDefaultPermissionChanged = viewModel::setDefaultPermission,
                             onRevokeSitePermission = viewModel::revokeSitePermission,
                             onOpenThemeStudio = { viewModel.navigateTo(BrowserDestination.THEME_STUDIO) },
@@ -401,6 +427,89 @@ fun KurdBrowserRoot(viewModel: BrowserViewModel) {
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+            }
+
+            popupWebView?.let { popup ->
+                val strings = LocalBrowserStrings.current
+                BackHandler {
+                    if (runCatching { popup.canGoBack() }.getOrDefault(false)) {
+                        runCatching { popup.goBack() }
+                    } else {
+                        viewModel.closePopupWebView()
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .imePadding()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = popupHost.ifBlank { strings.signInPopupTitle },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { viewModel.closePopupWebView() },
+                                modifier = Modifier.testTag("popup_webview_close_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = strings.close
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                        AndroidView(
+                            factory = { ctx -> android.widget.FrameLayout(ctx) },
+                            update = { container ->
+                                (popup.context as? android.content.MutableContextWrapper)?.baseContext = container.context
+                                if (popup.parent !== container) {
+                                    (popup.parent as? ViewGroup)?.removeView(popup)
+                                    container.removeAllViews()
+                                    container.addView(
+                                        popup,
+                                        ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                    runCatching {
+                                        popup.onResume()
+                                        popup.resumeTimers()
+                                    }
+                                }
+                            },
+                            onRelease = { container ->
+                                container.removeAllViews()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
                 }
             }
         }

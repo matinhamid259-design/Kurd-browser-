@@ -32,10 +32,8 @@ object BrowserBackupManager {
                     put("adBlockEnabled", p.adBlockEnabled)
                     put("recordHistory", p.recordHistory)
                     put("rememberSessionOnClose", p.rememberSessionOnClose)
-                    put("miniAiSearchEnabled", p.miniAiSearchEnabled)
                     put("activeThemeId", p.activeThemeId)
                     put("savedThemesJson", BrowserThemeConfig.listToJson(p.savedThemes))
-                    put("aiMemories", JSONArray(SessionBackupStore.stringsToJson(p.aiMemories)))
                 }
             )
             put(
@@ -66,7 +64,6 @@ object BrowserBackupManager {
             if (root.optString("app") != "KURD Browser" && !root.has("preferences")) return null
             val pObj = root.optJSONObject("preferences") ?: JSONObject()
             val themes = BrowserThemeConfig.listFromJson(pObj.optString("savedThemesJson").takeIf { it.isNotBlank() })
-            val memories = SessionBackupStore.stringsFromJson(pObj.optJSONArray("aiMemories")?.toString())
             val closedTabs = SessionBackupStore.closedTabsFromJson(root.optJSONArray("closedTabs")?.toString())
             val savedTabs = SessionBackupStore.savedTabsFromJson(root.optJSONArray("savedTabs")?.toString())
 
@@ -77,11 +74,9 @@ object BrowserBackupManager {
                 adBlockEnabled = pObj.optBoolean("adBlockEnabled", true),
                 recordHistory = pObj.optBoolean("recordHistory", true),
                 rememberSessionOnClose = pObj.optBoolean("rememberSessionOnClose", true),
-                miniAiSearchEnabled = pObj.optBoolean("miniAiSearchEnabled", true),
                 activeThemeId = pObj.optString("activeThemeId").takeIf { it.isNotBlank() } ?: "kurd_default",
                 savedThemes = themes,
-                savedClosedTabs = closedTabs,
-                aiMemories = memories
+                savedClosedTabs = closedTabs
             )
 
             val bookmarks = buildList {

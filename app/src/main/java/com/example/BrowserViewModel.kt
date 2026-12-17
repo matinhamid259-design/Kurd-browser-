@@ -11,10 +11,9 @@ import android.os.Build
 import android.view.View
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.ai.KurdMiniAiService
-import com.example.ai.KurdMiniAiState
 import com.example.auth.GoogleAuthManager
 import com.example.auth.GoogleProfileInfo
 import com.example.downloads.OpenDownloadResult
@@ -178,6 +177,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val fullscreenVideoView: StateFlow<View?> = _fullscreenVideoView.asStateFlow()
     private var fullscreenVideoCallback: WebChromeClient.CustomViewCallback? = null
 
+    private val _popupWebView = MutableStateFlow<WebView?>(null)
+    val popupWebView: StateFlow<WebView?> = _popupWebView.asStateFlow()
+
+    private val _popupHost = MutableStateFlow("")
+    val popupHost: StateFlow<String> = _popupHost.asStateFlow()
+
+    private val _isGoogleWebSignedIn = MutableStateFlow(false)
+    val isGoogleWebSignedIn: StateFlow<Boolean> = _isGoogleWebSignedIn.asStateFlow()
+
     private val _footballNews = MutableStateFlow<List<KurdNewsResult>>(emptyList())
     val footballNews: StateFlow<List<KurdNewsResult>> = _footballNews.asStateFlow()
 
@@ -186,7 +194,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private var pendingRuntimePermissionAction: ((Boolean) -> Unit)? = null
     private var suggestionJob: Job? = null
-    private val miniAiJobs = mutableMapOf<String, Job>()
 
     val quickShortcuts: List<QuickShortcut> = listOf(
         QuickShortcut("DuckDuckGo", "https://duckduckgo.com", "DDG"),
@@ -225,6 +232,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             if (currentTab != null && !currentTab.isPrivate) {
+                if (url.contains("google.", ignoreCase = true) || url.contains("youtube.", ignoreCase = true)) {
+                    refreshGoogleWebSession()
+                }
                 viewModelScope.launch {
                     if (currentPrefs.recordHistory) {
                         repository.recordHistoryVisit(resolvedTitle, url, faviconUrl)
@@ -288,6 +298,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         onHideCustomView = {
             _fullscreenVideoView.value = null
             fullscreenVideoCallback = null
+        },
+        onOpenNewTab = { url, isPrivate ->
+            openUrlInNewTab(url, isPrivate = isPrivate, switchToTab = true)
+        },
+        onOpenPopupWebView = { popup, hostLabel ->
+            _popupWebView.value?.let { previous ->
+                if (previous !== popup) webViewRegistry.destroyPopupWebView(previous)
+            }
+            _popupHost.value = hostLabel
+            _popupWebView.value = popup
+        },
+        onClosePopupWebView = { popup ->
+            if (_popupWebView.value === popup) {
+                _popupWebView.value = null
+                _popupHost.value = ""
+            }
+            webViewRegistry.destroyPopupWebView(popup)
+            refreshGoogleWebSession()
+        },
+        onPopupHostChanged = { hostLabel ->
+            _popupHost.value = hostLabel
         }
     )
 
@@ -295,6 +326,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         fullscreenVideoCallback?.onCustomViewHidden()
         fullscreenVideoCallback = null
         _fullscreenVideoView.value = null
+    }
+
+    fun closePopupWebView() {
+        val current = _popupWebView.value ?: return
+        _popupWebView.value = null
+        _popupHost.value = ""
+        webViewRegistry.destroyPopupWebView(current)
+        refreshGoogleWebSession()
+    }
+
+    fun refreshGoogleWebSession() {
+        _isGoogleWebSignedIn.value = webViewRegistry.hasGoogleWebSession()
+    }
+
+    fun openGoogleWebSignIn() {
+        if (tabState.value.activeSessionIsPrivate) {
+            tabManager.switchSession(privateSession = false)
+        }
+        val active = tabState.value.activeTab
+        if (active != null && !active.isPrivate && active.isHome) {
+            navigateInput(GoogleAuthManager.GOOGLE_WEB_SIGN_IN_URL)
+        } else {
+            openUrlInNewTab(GoogleAuthManager.GOOGLE_WEB_SIGN_IN_URL, isPrivate = false, switchToTab = true)
+        }
+        _destination.value = BrowserDestination.BROWSER
+    }
+
+    fun signOutGoogleWeb() {
+        if (tabState.value.activeSessionIsPrivate) {
+            tabManager.switchSession(privateSession = false)
+        }
+        _isGoogleWebSignedIn.value = false
+        openUrlInNewTab(GoogleAuthManager.GOOGLE_WEB_SIGN_OUT_URL, isPrivate = false, switchToTab = true)
+        _destination.value = BrowserDestination.BROWSER
     }
 
     init {
@@ -312,13 +377,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         adBlockEnabled = syncPrefs.adBlockEnabled,
                         recordHistory = syncPrefs.recordHistory,
                         rememberSessionOnClose = syncPrefs.rememberSessionOnClose,
-                        miniAiSearchEnabled = syncPrefs.miniAiSearchEnabled,
                         activeThemeId = syncPrefs.activeThemeId
                     )
-                    needsRestore = true
-                }
-                if (merged.aiMemories.isEmpty() && syncPrefs.aiMemories.isNotEmpty()) {
-                    merged = merged.copy(aiMemories = syncPrefs.aiMemories)
                     needsRestore = true
                 }
                 val syncClosed = syncStore.loadClosedTabs()
@@ -375,6 +435,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         refreshDefaultBrowserStatus()
+        refreshGoogleWebSession()
         refreshFootballNews()
     }
 
@@ -423,6 +484,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     tabManager.updatePreview(active.id, webViewRegistry.capturePreview(active.id))
                 }
             }
+        }
+        if (dest == BrowserDestination.SETTINGS) {
+            refreshGoogleWebSession()
         }
         _destination.value = dest
     }
@@ -555,24 +619,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun executeKurdSearch(tabId: String, query: String, isPrivate: Boolean) {
-        val initialAiState = if (currentPrefs.miniAiSearchEnabled) {
-            KurdMiniAiState.Loading
-        } else {
-            KurdMiniAiState.Idle
-        }
         _kurdSearchStates.value = _kurdSearchStates.value + (
             tabId to KurdSearchUiState(
                 query = query,
                 activeTab = KurdSearchTab.ALL,
-                isLoading = true,
-                miniAiState = initialAiState
+                isLoading = true
             )
         )
-        if (currentPrefs.miniAiSearchEnabled) {
-            launchMiniAiForTab(tabId, query, isPrivate)
-        } else {
-            miniAiJobs.remove(tabId)?.cancel()
-        }
         viewModelScope.launch {
             val response = kurdSearchService.searchAll(query)
             val current = _kurdSearchStates.value[tabId]
@@ -583,9 +636,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     isLoading = false,
                     response = response,
                     images = response.previewImages,
-                    news = response.previewNews,
-                    miniAiState = current?.miniAiState ?: initialAiState,
-                    miniAiRemembered = current?.miniAiRemembered ?: false
+                    news = response.previewNews
                 )
             )
             tabManager.updateTab(tabId) {
@@ -594,67 +645,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (!isPrivate && currentPrefs.recordHistory && query.isNotBlank()) {
                 repository.recordHistoryVisit("$query — KURD Search", UrlResolver.buildKurdSearchUrl(query), null)
             }
-        }
-    }
-
-    private fun launchMiniAiForTab(tabId: String, query: String, isPrivate: Boolean) {
-        miniAiJobs.remove(tabId)?.cancel()
-        val job = viewModelScope.launch {
-            if (!isPrivate) {
-                KurdMiniAiService.extractRememberNote(query)?.let { note ->
-                    prefsRepo.addAiMemory(note)
-                    val cur = _kurdSearchStates.value[tabId]
-                    if (cur != null) {
-                        _kurdSearchStates.value = _kurdSearchStates.value + (
-                            tabId to cur.copy(miniAiRemembered = true)
-                        )
-                    }
-                }
-            }
-            val memories = if (isPrivate) {
-                emptyList()
-            } else {
-                prefsRepo.preferencesFlow.first().aiMemories
-            }
-            KurdMiniAiService.streamSearchAnswer(
-                query = query,
-                language = currentPrefs.language,
-                rememberedNotes = memories
-            ).collect { aiState ->
-                val cur = _kurdSearchStates.value[tabId] ?: KurdSearchUiState(query = query)
-                _kurdSearchStates.value = _kurdSearchStates.value + (
-                    tabId to cur.copy(miniAiState = aiState)
-                )
-            }
-        }
-        miniAiJobs[tabId] = job
-    }
-
-    fun retryMiniAi() {
-        val active = tabState.value.activeTab ?: return
-        if (!active.isKurdSearch) return
-        val query = UrlResolver.extractKurdSearchQuery(active.url)
-        if (query.isBlank()) return
-        launchMiniAiForTab(active.id, query, active.isPrivate)
-    }
-
-    fun rememberMiniAiAnswer(query: String, answer: String) {
-        val active = tabState.value.activeTab ?: return
-        if (active.isPrivate) {
-            showToast("Private mode does not save memories")
-            return
-        }
-        val compactAnswer = answer.replace(Regex("\\s+"), " ").trim().take(130)
-        val note = "$query -> $compactAnswer"
-        viewModelScope.launch {
-            prefsRepo.addAiMemory(note)
-            val cur = _kurdSearchStates.value[active.id]
-            if (cur != null) {
-                _kurdSearchStates.value = _kurdSearchStates.value + (
-                    active.id to cur.copy(miniAiRemembered = true)
-                )
-            }
-            showToast("Saved to KURD device memory")
         }
     }
 
@@ -775,7 +765,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val wasPrivate = tabState.value.privateTabs.any { it.id == tabId }
         val (privateEnded, removedIds) = tabManager.closeTab(tabId)
         removedIds.forEach {
-            miniAiJobs.remove(it)?.cancel()
             webViewRegistry.destroyTabWebView(it, wasPrivate)
         }
         if (privateEnded) {
@@ -790,7 +779,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeAllTabs(privateSession: Boolean) {
         val (privateEnded, removedIds) = tabManager.closeAllTabs(privateSession)
         removedIds.forEach {
-            miniAiJobs.remove(it)?.cancel()
             webViewRegistry.destroyTabWebView(it, privateSession)
         }
         if (privateEnded) {
@@ -942,18 +930,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 prefsRepo.saveClosedTabs(emptyList())
             }
         }
-    }
-
-    fun setMiniAiSearchEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setMiniAiSearchEnabled(enabled) }
-    }
-
-    fun removeAiMemory(note: String) {
-        viewModelScope.launch { prefsRepo.removeAiMemory(note) }
-    }
-
-    fun clearAiMemories() {
-        viewModelScope.launch { prefsRepo.clearAiMemories() }
     }
 
     fun setDefaultPermission(type: SitePermissionType, decision: PermissionDecision) {
@@ -1242,6 +1218,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        closePopupWebView()
         saveSessionSnapshotSync()
         (tabState.value.normalTabs + tabState.value.privateTabs).forEach {
             webViewRegistry.destroyTabWebView(it.id, it.isPrivate, deleteSavedState = false)

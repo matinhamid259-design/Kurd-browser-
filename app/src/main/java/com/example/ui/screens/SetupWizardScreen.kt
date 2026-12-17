@@ -94,6 +94,7 @@ fun SetupWizardScreen(
     onLanguageSelected: (AppLanguage) -> Unit,
     onSearchEngineSelected: (String) -> Unit,
     onRefreshDefaultBrowser: () -> Unit,
+    onOpenGoogleWebSignIn: () -> Unit,
     onFinishSetup: () -> Unit
 ) {
     val strings = LocalBrowserStrings.current
@@ -278,6 +279,8 @@ fun SetupWizardScreen(
                             isLoading = authLoading,
                             errorMessage = authError,
                             signInLabel = strings.signInWithGoogle,
+                            webSignInLabel = strings.googleWebSignIn,
+                            webSignInNote = strings.googleWebSignInNote,
                             skipLabel = strings.skipForNow,
                             signedInAsLabel = strings.signedInAs,
                             onSignIn = {
@@ -294,6 +297,7 @@ fun SetupWizardScreen(
                                     }
                                 )
                             },
+                            onWebSignIn = onOpenGoogleWebSignIn,
                             onSkip = { step = 6 }
                         )
                         else -> WizardFinishStep(
@@ -554,9 +558,12 @@ private fun WizardGoogleSignInStep(
     isLoading: Boolean,
     errorMessage: String?,
     signInLabel: String,
+    webSignInLabel: String,
+    webSignInNote: String,
     skipLabel: String,
     signedInAsLabel: String,
     onSignIn: () -> Unit,
+    onWebSignIn: () -> Unit,
     onSkip: () -> Unit
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
@@ -592,6 +599,18 @@ private fun WizardGoogleSignInStep(
                     Text(signInLabel)
                 }
             }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onWebSignIn,
+            modifier = Modifier.testTag("wizard_google_web_signin")
+        ) {
+            Text(webSignInLabel)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(webSignInNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        if (profile == null) {
+            Spacer(modifier = Modifier.height(4.dp))
             TextButton(onClick = onSkip, modifier = Modifier.testTag("wizard_skip_google")) {
                 Text(skipLabel)
             }

@@ -8,7 +8,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,13 +36,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Article
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -87,7 +82,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
-import com.example.ai.KurdMiniAiState
 import com.example.engine.WebViewRegistry
 import com.example.localization.LocalBrowserStrings
 import com.example.search.KurdImageResult
@@ -111,9 +105,7 @@ data class KurdSearchUiState(
     val videos: List<KurdVideoResult> = emptyList(),
     val videosLoaded: Boolean = false,
     val news: List<KurdNewsResult> = emptyList(),
-    val newsLoaded: Boolean = false,
-    val miniAiState: KurdMiniAiState = KurdMiniAiState.Idle,
-    val miniAiRemembered: Boolean = false
+    val newsLoaded: Boolean = false
 )
 
 @Composable
@@ -128,8 +120,6 @@ fun KurdSearchResultsView(
     onOpenInNewTab: (String) -> Unit,
     onDownloadImage: (String) -> Unit,
     onRetry: () -> Unit,
-    onRetryMiniAi: () -> Unit,
-    onRememberMiniAi: (query: String, answer: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalBrowserStrings.current
@@ -138,7 +128,6 @@ fun KurdSearchResultsView(
     var inspectedImage by remember { mutableStateOf<KurdImageResult?>(null) }
     var useLiveWeb by remember(query) { mutableStateOf(false) }
     var userChoseCards by remember(query) { mutableStateOf(false) }
-    var aiExpanded by remember(query) { mutableStateOf(true) }
 
     val activeTab = searchState.activeTab
     val response = searchState.response
@@ -196,20 +185,6 @@ fun KurdSearchResultsView(
                         }
                     )
                 }
-                if (activeTab == KurdSearchTab.ALL && searchState.miniAiState != KurdMiniAiState.Idle) {
-                    Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
-                        KurdMiniAiCard(
-                            query = query,
-                            aiState = searchState.miniAiState,
-                            isPrivate = isPrivate,
-                            remembered = searchState.miniAiRemembered,
-                            expanded = aiExpanded,
-                            onToggleExpanded = { aiExpanded = !aiExpanded },
-                            onRetry = onRetryMiniAi,
-                            onRemember = { answer -> onRememberMiniAi(query, answer) }
-                        )
-                    }
-                }
                 LiveWebSearchView(
                     query = query,
                     isPrivate = isPrivate,
@@ -248,22 +223,6 @@ fun KurdSearchResultsView(
                             userChoseCards = false
                         }
                     )
-                }
-
-                // KURD Mini AI card (independent of web index loading, collapsible once loaded)
-                if (activeTab == KurdSearchTab.ALL && searchState.miniAiState != KurdMiniAiState.Idle) {
-                    item(key = "kurd_mini_ai_card") {
-                        KurdMiniAiCard(
-                            query = query,
-                            aiState = searchState.miniAiState,
-                            isPrivate = isPrivate,
-                            remembered = searchState.miniAiRemembered,
-                            expanded = aiExpanded,
-                            onToggleExpanded = { aiExpanded = !aiExpanded },
-                            onRetry = onRetryMiniAi,
-                            onRemember = { answer -> onRememberMiniAi(query, answer) }
-                        )
-                    }
                 }
 
                 // Loading progress / skeleton
@@ -1183,7 +1142,7 @@ private fun InstantAnswerCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    Icons.Rounded.AutoAwesome,
+                    Icons.Rounded.Bolt,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
@@ -1314,6 +1273,9 @@ private fun LiveWebSearchView(
                                 allowFileAccess = false
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 mediaPlaybackRequiresUserGesture = true
+                                userAgentString = WebViewRegistry.sanitizeMobileUserAgent(
+                                    runCatching { WebSettings.getDefaultUserAgent(ctx) }.getOrNull()
+                                )
                             }
                             runCatching {
                                 CookieManager.getInstance().setAcceptCookie(true)
@@ -1384,175 +1346,6 @@ private fun LiveWebSearchView(
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun KurdMiniAiCard(
-    query: String,
-    aiState: KurdMiniAiState,
-    isPrivate: Boolean,
-    remembered: Boolean,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    onRetry: () -> Unit,
-    onRemember: (String) -> Unit
-) {
-    val strings = LocalBrowserStrings.current
-    val canCollapse = aiState is KurdMiniAiState.Success || aiState is KurdMiniAiState.Error
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("kurd_mini_ai_card")
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = canCollapse) { onToggleExpanded() },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary,
-                    shape = CircleShape,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = strings.kurdMiniAiTitle,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = strings.kurdMiniAiTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = strings.kurdMiniAiSubtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (aiState is KurdMiniAiState.Success && !isPrivate && expanded) {
-                    if (remembered) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = strings.kurdMiniAiRememberedBadge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { onRemember(aiState.text) },
-                            modifier = Modifier.testTag("kurd_mini_ai_remember_btn")
-                        ) {
-                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(strings.kurdMiniAiRememberAction, style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-                if (canCollapse) {
-                    IconButton(onClick = onToggleExpanded) {
-                        Icon(
-                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = if (expanded) strings.close else strings.seeAll,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = expanded || !canCollapse) {
-                Column {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    when (aiState) {
-                        KurdMiniAiState.Idle -> Unit
-                        KurdMiniAiState.Loading -> {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(CircleShape)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = strings.kurdMiniAiThinking,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        is KurdMiniAiState.Streaming -> {
-                            Text(
-                                text = aiState.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                        is KurdMiniAiState.Success -> {
-                            androidx.compose.foundation.text.selection.SelectionContainer {
-                                Text(
-                                    text = aiState.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.testTag("kurd_mini_ai_answer_text")
-                                )
-                            }
-                        }
-                        is KurdMiniAiState.Error -> {
-                            Text(
-                                text = aiState.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = onRetry,
-                                modifier = Modifier.testTag("kurd_mini_ai_retry_btn")
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.retry)
-                            }
-                        }
-                    }
-                }
             }
         }
     }

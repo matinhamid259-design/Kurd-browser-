@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.os.Parcel
 import android.util.Log
 import android.view.View
@@ -24,7 +25,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
@@ -55,7 +55,11 @@ class WebViewRegistry(
     private val onLongPressLink: (LinkContextAction) -> Unit,
     private val onRenderProcessGone: (tabId: String) -> Unit,
     private val onShowCustomView: (view: View, callback: WebChromeClient.CustomViewCallback) -> Unit,
-    private val onHideCustomView: () -> Unit
+    private val onHideCustomView: () -> Unit,
+    private val onOpenNewTab: (url: String, isPrivate: Boolean) -> Unit,
+    private val onOpenPopupWebView: (webView: WebView, hostLabel: String) -> Unit,
+    private val onClosePopupWebView: (webView: WebView) -> Unit,
+    private val onPopupHostChanged: (hostLabel: String) -> Unit = {}
 ) {
     private val webViews = ConcurrentHashMap<String, WebView>()
     private val tabHosts = ConcurrentHashMap<String, String>()
@@ -66,8 +70,8 @@ class WebViewRegistry(
         File(appContext.filesDir, "tab_states").apply { mkdirs() }
     }
     private val mobileUserAgent: String by lazy {
-        runCatching { WebSettings.getDefaultUserAgent(appContext) }
-            .getOrDefault("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+        val raw = runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrNull()
+        sanitizeMobileUserAgent(raw)
     }
     private val desktopUserAgent: String =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -128,6 +132,8 @@ class WebViewRegistry(
                 builtInZoomControls = true
                 displayZoomControls = false
                 setSupportZoom(true)
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
                 allowFileAccess = false
                 allowContentAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -207,6 +213,9 @@ class WebViewRegistry(
                     runCatching { Uri.parse(url.orEmpty()).host }
                         .getOrNull()
                         ?.let { tabHosts[tabId] = it }
+                    if (!isPrivate) {
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
                     onPageStarted(tabId, url.orEmpty())
                 }
 
@@ -317,6 +326,48 @@ class WebViewRegistry(
                     onHideCustomView()
                 }
 
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean {
+                    val message = resultMsg ?: return false
+                    val hitUrl = view?.hitTestResult?.takeIf {
+                        it.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                            it.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                    }?.extra
+                    if (!isDialog && !hitUrl.isNullOrBlank() &&
+                        (hitUrl.startsWith("http://", ignoreCase = true) ||
+                            hitUrl.startsWith("https://", ignoreCase = true))
+                    ) {
+                        val host = runCatching { Uri.parse(hitUrl).host?.lowercase() }.getOrNull().orEmpty()
+                        if (!isAuthPopupHost(host)) {
+                            onOpenNewTab(hitUrl, isPrivate)
+                            return false
+                        }
+                    }
+
+                    val popupHostContext = (view?.context as? MutableContextWrapper)?.baseContext
+                        ?: view?.context
+                        ?: appContext
+                    val popupWebView = createPopupWebView(
+                        hostContext = popupHostContext,
+                        isPrivate = isPrivate,
+                        desktopMode = desktopMode
+                    ) ?: return false
+
+                    val transport = message.obj as? WebView.WebViewTransport ?: run {
+                        destroyPopupWebView(popupWebView)
+                        return false
+                    }
+                    val initialHost = hitUrl?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
+                    transport.webView = popupWebView
+                    message.sendToTarget()
+                    onOpenPopupWebView(popupWebView, initialHost)
+                    return true
+                }
+
                 override fun getDefaultVideoPoster(): Bitmap {
                     return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
                 }
@@ -330,6 +381,102 @@ class WebViewRegistry(
             privateTabIds.remove(tabId)
         }
         return webView
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createPopupWebView(
+        hostContext: Context,
+        isPrivate: Boolean,
+        desktopMode: Boolean
+    ): WebView? {
+        val popup = createWebViewSafely(hostContext, appContext) ?: return null
+        popup.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        popup.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = !isPrivate
+            databaseEnabled = !isPrivate
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = true
+            allowFileAccess = false
+            allowContentAccess = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            userAgentString = if (desktopMode) desktopUserAgent else mobileUserAgent
+        }
+        runCatching {
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(popup, !isPrivate)
+        }
+        popup.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase() ?: return false
+                if (scheme == "http" || scheme == "https") {
+                    uri.host?.let { onPopupHostChanged(it) }
+                    return false
+                }
+                return try {
+                    val intent = if (scheme == "intent") {
+                        Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                    } else {
+                        Intent(Intent.ACTION_VIEW, uri)
+                    }
+                    onExternalAppRequested(intent, uri.toString())
+                    true
+                } catch (_: Exception) {
+                    true
+                }
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()?.let { onPopupHostChanged(it) }
+                if (!isPrivate) flushCookies()
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()?.let { onPopupHostChanged(it) }
+                if (!isPrivate) flushCookies()
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                onClosePopupWebView(popup)
+                return true
+            }
+        }
+        popup.webChromeClient = object : WebChromeClient() {
+            override fun onCloseWindow(window: WebView?) {
+                if (!isPrivate) flushCookies()
+                onClosePopupWebView(popup)
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                if (filePathCallback == null) return false
+                onFileChooserRequested(filePathCallback, fileChooserParams)
+                return true
+            }
+        }
+        return popup
+    }
+
+    fun destroyPopupWebView(webView: WebView) {
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        (webView.context as? MutableContextWrapper)?.baseContext = appContext
+        runCatching {
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            webView.destroy()
+        }
+        flushCookies()
     }
 
     fun loadUrl(tabId: String, url: String, isPrivate: Boolean, desktopMode: Boolean) {
@@ -534,13 +681,21 @@ class WebViewRegistry(
         }
     }
 
+    fun hasGoogleWebSession(): Boolean = runCatching {
+        val cm = CookieManager.getInstance()
+        listOf(
+            "https://accounts.google.com",
+            "https://www.google.com",
+            "https://google.com"
+        ).any { url -> hasGoogleSessionCookie(cm.getCookie(url)) }
+    }.getOrDefault(false)
+
     fun clearPrivateSessionData() {
+        // Private tabs disable domStorageEnabled and databaseEnabled, so avoid wiping shared
+        // WebStorage (which would also log out saved logins in normal tabs).
         runCatching {
             CookieManager.getInstance().removeSessionCookies(null)
             CookieManager.getInstance().flush()
-        }
-        runCatching {
-            WebStorage.getInstance().deleteAllData()
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -554,6 +709,54 @@ class WebViewRegistry(
 
     companion object {
         private const val TAG = "KurdWebView"
+        private const val DEFAULT_MOBILE_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        /**
+         * Strips Android WebView's "; wv" and "Version/x.y" markers so Google Sign-In
+         * and OAuth pages do not reject the browser with 403 disallowed_useragent.
+         */
+        fun sanitizeMobileUserAgent(raw: String?): String {
+            if (raw.isNullOrBlank()) return DEFAULT_MOBILE_USER_AGENT
+            val cleaned = raw
+                .replace(Regex(";\\s*wv(?=\\))", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\bVersion/\\d+(?:\\.\\d+)*\\s*", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+            return if (cleaned.contains("Chrome/", ignoreCase = true) &&
+                cleaned.contains("Safari/", ignoreCase = true)
+            ) {
+                cleaned
+            } else {
+                DEFAULT_MOBILE_USER_AGENT
+            }
+        }
+
+        fun hasGoogleSessionCookie(cookieHeader: String?): Boolean {
+            if (cookieHeader.isNullOrBlank()) return false
+            return cookieHeader.split(';').any { part ->
+                val name = part.substringBefore('=').trim()
+                val value = part.substringAfter('=', "").trim()
+                value.isNotEmpty() && (
+                    name == "SID" ||
+                        name == "SSID" ||
+                        name == "SAPISID" ||
+                        name == "__Secure-1PSID" ||
+                        name == "__Secure-3PSID"
+                    )
+            }
+        }
+
+        fun isAuthPopupHost(host: String): Boolean {
+            val h = host.lowercase()
+            return h == "accounts.google.com" ||
+                h == "accounts.youtube.com" ||
+                h == "login.microsoftonline.com" ||
+                h == "login.live.com" ||
+                h == "appleid.apple.com" ||
+                h == "github.com" ||
+                h.endsWith(".accounts.google.com")
+        }
 
         /**
          * Creates a WebView safely across Android 9+ OEM ROMs where a wrapped Activity context
